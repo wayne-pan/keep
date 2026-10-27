@@ -22,22 +22,25 @@ run() {
   fi
 }
 
-# Fixture: fake source HOME with home-path-bearing content (all modules).
-# Renaming sentinels: -home-fake-user-sibling (= /home/fake-user/sibling, SHOULD
-# rename) and -home-fake-users-x (= /home/fake-users/x, should NOT rename).
+# Fixture: fake source HOME whose file CONTENT matches that HOME (manifest
+# records HOME_PATH=$src, so conversion targets whatever $src is).
+# Renaming sentinels: $enc-sibling (= $src/sibling, SHOULD rename) and
+# -home-fake-users-x (different user, should NOT rename).
 make_fixture_src() {
   local src="$1"
-  mkdir -p "$src/.claude/projects/-home-fake-user-workspace-keep" \
-           "$src/.claude/projects/-home-fake-user-sibling" \
+  local enc
+  enc=$(printf '%s' "$src" | tr '/' '-')
+  mkdir -p "$src/.claude/projects/$enc-workspace-keep" \
+           "$src/.claude/projects/$enc-sibling" \
            "$src/.claude/projects/-home-fake-users-x"
-  echo '{"cwd":"/home/fake-user/workspace/keep"}' > "$src/.claude/projects/-home-fake-user-workspace-keep/s.jsonl"
-  echo '{"hooks":"/home/fake-user/hook.sh"}' > "$src/.claude/settings.json"
-  echo '{"projects":{"/home/fake-user/workspace/keep":{}}}' > "$src/.claude.json"
+  echo "{\"cwd\":\"$src/workspace/keep\"}" > "$src/.claude/projects/$enc-workspace-keep/s.jsonl"
+  echo "{\"hooks\":\"$src/hook.sh\"}" > "$src/.claude/settings.json"
+  echo "{\"projects\":{\"$src/workspace/keep\":{}}}" > "$src/.claude.json"
   mkdir -p "$src/.mind"
-  echo '/home/fake-user obs' > "$src/.mind/observations.jsonl"
-  printf 'bin\x00/home/fake-user' > "$src/.mind/memory.db"
+  echo "$src obs" > "$src/.mind/observations.jsonl"
+  printf 'bin\x00%s' "$src" > "$src/.mind/memory.db"
   mkdir -p "$src/.codedb"
-  echo 'registry /home/fake-user/x' > "$src/.codedb/registry.txt"
+  echo "registry $src/x" > "$src/.codedb/registry.txt"
 }
 
 # --- T1: backup layout — run-dir, manifest keys, platform suffix, .claude.json ---
@@ -113,6 +116,33 @@ t6_usage_errors() {
   rm -rf "$tmp"
 }
 
+# --- T2: cross-home conversion (text rewritten, binary untouched, dirs renamed) ---
+t2_cross_home_conversion() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local run_dir; run_dir=$(make_backup "$tmp") || { rm -rf "$tmp"; return 1; }
+  local dst; dst=$(mktemp -d) || { rm -rf "$tmp"; return 1; }
+  local enc_dst enc_src
+  enc_dst=$(printf '%s' "$dst" | tr '/' '-')
+  enc_src=$(printf '%s' "$tmp/src" | tr '/' '-')
+  bash "$RESTORE" "$run_dir" --to-home "$dst" >/dev/null 2>&1 \
+    || { echo "  restore failed"; rm -rf "$tmp"; return 1; }
+  # text converted: project keys, session cwd, settings
+  grep -q "\"$dst/workspace/keep\"" "$dst/.claude.json" || { echo "  .claude.json key not converted"; rm -rf "$tmp"; return 1; }
+  grep -q "\"cwd\":\"$dst/workspace/keep\"" "$dst/.claude/projects/$enc_dst-workspace-keep/s.jsonl" || { echo "  session cwd not converted"; rm -rf "$tmp"; return 1; }
+  grep -q "\"$dst/hook.sh\"" "$dst/.claude/settings.json" || { echo "  settings.json not converted"; rm -rf "$tmp"; return 1; }
+  grep -q "$dst obs" "$dst/.mind/observations.jsonl" || { echo "  observations not converted"; rm -rf "$tmp"; return 1; }
+  # binary untouched: byte-identical to fixture
+  cmp -s "$tmp/src/.mind/memory.db" "$dst/.mind/memory.db" || { echo "  memory.db was modified"; rm -rf "$tmp"; return 1; }
+  # dash-encoded dir renames
+  [ -d "$dst/.claude/projects/$enc_dst-workspace-keep" ] || { echo "  project dir not renamed"; rm -rf "$tmp"; return 1; }
+  [ -d "$dst/.claude/projects/$enc_dst-sibling" ] || { echo "  child-path dir not renamed"; rm -rf "$tmp"; return 1; }
+  [ ! -d "$dst/.claude/projects/$enc_src-workspace-keep" ] || { echo "  old dir name remains"; rm -rf "$tmp"; return 1; }
+  # over-match sentinel: different user prefix stays untouched
+  [ -d "$dst/.claude/projects/-home-fake-users-x" ] || { echo "  sentinel dir lost"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+run "T2 cross-home conversion (text/binary/dirs)" t2_cross_home_conversion
 run "T3 conflict refusal + --force rotation" t3_conflict_and_force
 run "T4 dry-run writes nothing" t4_dry_run_zero_write
 run "T6 usage errors exit 1" t6_usage_errors

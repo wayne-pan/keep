@@ -165,17 +165,53 @@ for m in "${MODULES[@]}"; do
   fi
 done
 
-# ── Conversion (Task 3 fills in; gate on home difference, not platform) ──
+# ── Conversion (gated on home difference, not platform) ──
 CONVERTED=0
 RENAMED=0
+
+encode_home() {
+  printf '%s' "$1" | tr '/' '-'
+}
+
 convert_tree() {
-  :
+  local root="$1"
+  local enc_src enc_dst base d f
+  enc_src=$(encode_home "$SRC_HOME")
+  enc_dst=$(encode_home "$DST_HOME")
+
+  # 1. dash-encoded dir renames, deepest first. The dash boundary
+  #    (-name X or -name X-*) stops -home-pan from matching -home-panorama.
+  while IFS= read -r -d '' d; do
+    base=${d##*/}
+    mv "$d" "${d%/*}/$enc_dst${base#"$enc_src"}" && RENAMED=$((RENAMED + 1)) \
+      || echo "  Warn: rename failed: $d" >&2
+  done < <(find "$root" -depth -type d \( -name "$enc_src" -o -name "$enc_src-*" \) -print0)
+
+  # 2. text replacement. Selection is wide (grep -I skips binaries and
+  #    sqlite); replacement is boundary-safe — the char after the home
+  #    prefix must be non-name ([^a-zA-Z0-9_.-]) or end of line, so
+  #    /home/fake-user never rewrites /home/fake-users/... occurrences.
+  while IFS= read -r -d '' f; do
+    {
+      sed -e "s|$SRC_HOME\([^a-zA-Z0-9_.-]\)|$DST_HOME\1|g" \
+          -e "s|$SRC_HOME\$|$DST_HOME|" "$f" > "$f.keep-conv" \
+        && mv "$f.keep-conv" "$f" \
+        && CONVERTED=$((CONVERTED + 1))
+    } || rm -f "$f.keep-conv"
+  done < <(grep -rIl --null "$SRC_HOME" "$root" 2>/dev/null || true)
 }
 
 if [ "$SRC_HOME" != "$DST_HOME" ]; then
   for entry in $(ls -A "$STAGE"); do
     convert_tree "$STAGE/$entry"
   done
+  # stale-ref check with the same boundary — binaries/sqlite are expected
+  # to still match; anything else means we missed a text form.
+  # (grep itself guarded: zero matches must not trip pipefail.)
+  STALE=$({ grep -rIlE "$SRC_HOME([^a-zA-Z0-9_.-]|$)" "$STAGE" 2>/dev/null || true; } | wc -l | tr -d ' ')
+  if [ "$STALE" != "0" ]; then
+    echo "  note: $STALE file(s) still reference $SRC_HOME (binaries/sqlite are never rewritten)"
+  fi
 fi
 
 # ── Conflict precheck (all modules checked before anything lands) ──
