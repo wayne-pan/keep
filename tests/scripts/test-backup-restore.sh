@@ -61,6 +61,62 @@ t1_backup_layout() {
 
 run "T1 backup layout (run-dir + manifest + platform suffix)" t1_backup_layout
 
+# Shared helper: fixture + backup, echoes the run-dir path.
+make_backup() {
+  local tmp="$1"
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1 || return 1
+  ls -d "$tmp"/base/keep-* 2>/dev/null | head -1
+}
+
+# --- T3: target conflict refused (exit 3); --force rotates, never deletes ---
+t3_conflict_and_force() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local run_dir; run_dir=$(make_backup "$tmp") || { rm -rf "$tmp"; return 1; }
+  local dst="$tmp/dst"
+  mkdir -p "$dst/.claude/projects"
+  echo existing > "$dst/.claude/projects/existing.txt"
+  bash "$RESTORE" "$run_dir" --to-home "$dst" >/dev/null 2>&1
+  [ $? -eq 3 ] || { echo "  expected exit 3 on conflict"; rm -rf "$tmp"; return 1; }
+  [ -f "$dst/.claude/projects/existing.txt" ] || { echo "  conflict clobbered target"; rm -rf "$tmp"; return 1; }
+  bash "$RESTORE" "$run_dir" --to-home "$dst" --force >/dev/null 2>&1
+  [ $? -eq 0 ] || { echo "  --force restore failed"; rm -rf "$tmp"; return 1; }
+  local rot; rot=$(ls -d "$dst/.claude".pre-restore-* 2>/dev/null | head -1)
+  [ -n "$rot" ] || { echo "  no rotation dir"; rm -rf "$tmp"; return 1; }
+  [ -f "$rot/projects/existing.txt" ] || { echo "  rotation lost data"; rm -rf "$tmp"; return 1; }
+  [ -f "$dst/.claude/settings.json" ] || { echo "  restored settings.json missing"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T4: dry-run exits 0 and writes nothing under target home ---
+t4_dry_run_zero_write() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local run_dir; run_dir=$(make_backup "$tmp") || { rm -rf "$tmp"; return 1; }
+  local dst="$tmp/dst"
+  mkdir -p "$dst"
+  bash "$RESTORE" "$run_dir" --to-home "$dst" --dry-run >/dev/null 2>&1
+  [ $? -eq 0 ] || { echo "  dry-run exit != 0"; rm -rf "$tmp"; return 1; }
+  local leftovers; leftovers=$(ls -A "$dst" | grep -v '^$' || true)
+  [ -z "$leftovers" ] || { echo "  dry-run wrote: $leftovers"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T6: usage errors exit 1 (unknown flag / unknown module) ---
+t6_usage_errors() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local run_dir; run_dir=$(make_backup "$tmp") || { rm -rf "$tmp"; return 1; }
+  bash "$RESTORE" --bogus >/dev/null 2>&1
+  [ $? -eq 1 ] || { echo "  unknown flag exit != 1"; rm -rf "$tmp"; return 1; }
+  bash "$RESTORE" "$run_dir" nosuchmodule >/dev/null 2>&1
+  [ $? -eq 1 ] || { echo "  unknown module exit != 1"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+run "T3 conflict refusal + --force rotation" t3_conflict_and_force
+run "T4 dry-run writes nothing" t4_dry_run_zero_write
+run "T6 usage errors exit 1" t6_usage_errors
+
 echo
 echo "passed=$PASS_COUNT failed=$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
