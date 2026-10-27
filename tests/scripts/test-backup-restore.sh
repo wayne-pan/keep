@@ -147,6 +147,38 @@ run "T3 conflict refusal + --force rotation" t3_conflict_and_force
 run "T4 dry-run writes nothing" t4_dry_run_zero_write
 run "T6 usage errors exit 1" t6_usage_errors
 
+# --- T5: legacy backup (no manifest, no platform suffix) ---
+t5_legacy_requires_from_home() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  mkdir -p "$tmp/legacy"
+  tar -czf "$tmp/legacy/claude.tar.gz" -C "$src" .claude .claude.json
+  local dst="$tmp/dst"
+  mkdir -p "$dst"
+  bash "$RESTORE" "$tmp/legacy" --to-home "$dst" >/dev/null 2>&1
+  [ $? -eq 2 ] || { echo "  legacy without --from-home exit != 2"; rm -rf "$tmp"; return 1; }
+  bash "$RESTORE" "$tmp/legacy" --to-home "$dst" --from-home "$src" >/dev/null 2>&1
+  [ $? -eq 0 ] || { echo "  legacy with --from-home failed"; rm -rf "$tmp"; return 1; }
+  [ -f "$dst/.claude/settings.json" ] || { echo "  legacy restore incomplete"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T7: corrupt tarball exits 4, target stays untouched ---
+t7_corrupt_tarball() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  echo "not a tarball" > "$tmp/claude.linux.tar.gz"
+  local dst="$tmp/dst"
+  mkdir -p "$dst"
+  bash "$RESTORE" "$tmp/claude.linux.tar.gz" --to-home "$dst" --from-home "$tmp/nonexistent-home" >/dev/null 2>&1
+  [ $? -eq 4 ] || { echo "  corrupt tarball exit != 4"; rm -rf "$tmp"; return 1; }
+  [ -z "$(ls -A "$dst")" ] || { echo "  corrupt restore wrote to target"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+run "T5 legacy backup needs --from-home" t5_legacy_requires_from_home
+run "T7 corrupt tarball exits 4" t7_corrupt_tarball
+
 echo
 echo "passed=$PASS_COUNT failed=$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

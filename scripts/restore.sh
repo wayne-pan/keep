@@ -147,12 +147,14 @@ fi
 
 # ── Home prefixes ──
 SRC_HOME="$FROM_HOME"
-[ -n "$SRC_HOME" ] || SRC_HOME=$(manifest_key HOME_PATH)
+if [ -z "$SRC_HOME" ]; then
+  SRC_HOME=$(manifest_key HOME_PATH || true)
+fi
 [ -n "$SRC_HOME" ] || die "no manifest home path (legacy backup?); pass --from-home /home/<user>" 2
 DST_HOME="$TO_HOME"
 
 PLATFORM_DST=$(detect_platform)
-PLATFORM_SRC=$(manifest_key PLATFORM)
+PLATFORM_SRC=$(manifest_key PLATFORM || true)
 [ -n "$PLATFORM_SRC" ] || PLATFORM_SRC="unknown"
 
 # ── Staging ──
