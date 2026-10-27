@@ -21,6 +21,10 @@
 
 set -euo pipefail
 
+# Tarballs carry ~/.claude credentials in plaintext — keep them private.
+umask 077
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { echo "backup: requires bash >= 4" >&2; exit 1; }
+
 VERSION=2
 
 usage() {
@@ -74,12 +78,24 @@ done
 # ── Run dir ──
 TS=$(date +%Y%m%d-%H%M%S)
 PLATFORM=$(detect_platform)
-if ! mkdir -p "$BACKUP_BASE" 2>/dev/null; then
+
+make_run_dir() {
+  local base="$1" d
+  mkdir -p "$base" 2>/dev/null || return 1
+  d="$base/keep-$TS"
+  mkdir "$d" 2>/dev/null && { echo "$d"; return 0; }
+  d="$base/keep-$TS-$$"
+  mkdir "$d" 2>/dev/null && { echo "$d"; return 0; }
+  return 1
+}
+
+# mkdir -p alone cannot detect an existing-but-unwritable base; actually
+# creating the run-dir can. Fall back (macOS without /data) or fail loudly.
+if ! RUN_DIR=$(make_run_dir "$BACKUP_BASE"); then
   BACKUP_BASE="$HOME/.claude/backups"
-  echo "  Warn: cannot create base, falling back to $BACKUP_BASE" >&2
+  echo "  Warn: cannot create run-dir, falling back to $BACKUP_BASE" >&2
+  RUN_DIR=$(make_run_dir "$BACKUP_BASE") || { echo "backup: no writable destination" >&2; exit 1; }
 fi
-RUN_DIR="$BACKUP_BASE/keep-$TS"
-mkdir "$RUN_DIR" 2>/dev/null || { RUN_DIR="$BACKUP_BASE/keep-$TS-$$"; mkdir "$RUN_DIR"; }
 
 backup_module() {
   local name="$1"
@@ -105,10 +121,12 @@ backup_module() {
     size=$(du -h "$outfile" | cut -f1)
     echo "  $name: $outfile ($size)"
   elif [ -f "$outfile" ] && [ -s "$outfile" ]; then
-    # Partial backup (e.g. file changed during read) — still usable
+    # Partial backup (e.g. file changed during read) — still usable, but
+    # surface what tar complained about instead of swallowing it.
     local size
     size=$(du -h "$outfile" | cut -f1)
     echo "  $name: $outfile ($size, warnings)"
+    cat "$tar_err" >&2
   else
     echo "  $name: backup failed" >&2
     cat "$tar_err" >&2
@@ -138,7 +156,7 @@ done
   echo "HOSTNAME=$(hostname)"
   echo "USER=$(id -un)"
   echo "DATE=$TS"
-  echo "MODULES=${DONE_MODULES[*]}"
+  echo "MODULES=${DONE_MODULES[*]:-}"
 } > "$RUN_DIR/manifest.env"
 
 echo "  Done (${DONE_MODULES[*]:-none})"

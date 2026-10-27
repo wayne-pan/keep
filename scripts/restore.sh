@@ -16,12 +16,21 @@
 #                    required for legacy backups without one)
 #   --to-home PATH   target home prefix (default: $HOME)
 # Env:
-#   KEEP_BACKUP_PLATFORM  override platform detection (tests)
+#   KEEP_BACKUP_PLATFORM  override platform detection (tests); affects
+#                         suffix-tarball preference and the info line
+# Notes:
+#   A backup restores hooks/settings — treat its origin as trusted code.
+#   If landing aborts midway, already-landed modules stay (old copies are
+#   rotated away, never deleted) — rerun with --force to complete.
 # Exit:
 #   0 ok | 1 usage | 2 invalid backup | 3 target conflict | 4 failure
 # ============================================================
 
 set -euo pipefail
+
+# Landed files include ~/.claude credentials — keep them private.
+umask 077
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { echo "restore: requires bash >= 4" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
@@ -77,6 +86,9 @@ done
 [ -n "$SRC" ] || { usage >&2; die "missing <src>" 1; }
 [ -n "$TO_HOME" ] || die "--to-home is empty" 1
 
+# Platform is needed during src resolution (suffix-tarball preference).
+PLATFORM_DST=$(detect_platform)
+
 valid_module() {
   case "$1" in mind|claude|codedb) return 0 ;; *) return 1 ;; esac
 }
@@ -93,9 +105,12 @@ manifest_key() {
 collect_tarballs_from_dir() {
   local dir="$1" m f
   for m in mind claude codedb; do
-    for f in "$dir/$m".*.tar.gz "$dir/$m.tar.gz"; do
+    # Platform-matching suffix first, then legacy plain name, then any
+    # suffix — deterministic instead of glob-order luck.
+    for f in "$dir/$m.$PLATFORM_DST.tar.gz" "$dir/$m.tar.gz" "$dir/$m".*.tar.gz "$dir/$m".*.tgz "$dir/$m.tgz"; do
       if [ -f "$f" ]; then
         TARBALLS[$m]="$f"
+        break
       fi
     done
   done
@@ -146,6 +161,21 @@ else
 fi
 
 # ── Home prefixes ──
+# These values are interpolated into sed/grep/find patterns: normalize
+# trailing slashes, then fail closed on metacharacters instead of letting
+# them silently break conversion.
+strip_trailing_slash() {
+  local p="$1"
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s' "$p"
+}
+
+valid_home() {
+  printf '%s' "$1" | grep -qx '/[A-Za-z0-9._/-]*'
+}
+
 SRC_HOME="$FROM_HOME"
 if [ -z "$SRC_HOME" ]; then
   SRC_HOME=$(manifest_key HOME_PATH || true)
@@ -153,7 +183,11 @@ fi
 [ -n "$SRC_HOME" ] || die "no manifest home path (legacy backup?); pass --from-home /home/<user>" 2
 DST_HOME="$TO_HOME"
 
-PLATFORM_DST=$(detect_platform)
+SRC_HOME=$(strip_trailing_slash "$SRC_HOME")
+DST_HOME=$(strip_trailing_slash "$DST_HOME")
+valid_home "$SRC_HOME" || die "bad source home (charset [A-Za-z0-9._/-]): $SRC_HOME" 2
+valid_home "$DST_HOME" || die "bad --to-home (charset [A-Za-z0-9._/-]): $DST_HOME" 1
+
 PLATFORM_SRC=$(manifest_key PLATFORM || true)
 [ -n "$PLATFORM_SRC" ] || PLATFORM_SRC="unknown"
 
@@ -161,11 +195,16 @@ PLATFORM_SRC=$(manifest_key PLATFORM || true)
 STAGE=$(mktemp -d) || die "cannot create staging dir" 4
 trap 'rm -rf "$STAGE"' EXIT
 
+TAR_ERR=$(mktemp)
 for m in "${MODULES[@]}"; do
-  if ! tar -xzf "${TARBALLS[$m]}" -C "$STAGE" 2>/dev/null; then
-    die "extraction failed (corrupt tarball?): ${TARBALLS[$m]}" 4
+  if ! tar -xzf "${TARBALLS[$m]}" -C "$STAGE" 2>"$TAR_ERR"; then
+    echo "restore: extraction failed (corrupt tarball?): ${TARBALLS[$m]}" >&2
+    cat "$TAR_ERR" >&2
+    rm -f "$TAR_ERR"
+    exit 4
   fi
 done
+rm -f "$TAR_ERR"
 
 # ── Conversion (gated on home difference, not platform) ──
 CONVERTED=0
@@ -175,42 +214,55 @@ encode_home() {
   printf '%s' "$1" | tr '/' '-'
 }
 
+ENC_SRC=$(encode_home "$SRC_HOME")
+ENC_DST=$(encode_home "$DST_HOME")
+
 convert_tree() {
   local root="$1"
-  local enc_src enc_dst base d f
-  enc_src=$(encode_home "$SRC_HOME")
-  enc_dst=$(encode_home "$DST_HOME")
+  local base d f newpath
 
   # 1. dash-encoded dir renames, deepest first. The dash boundary
   #    (-name X or -name X-*) stops -home-pan from matching -home-panorama.
+  #    Inherent ambiguity: -home-pan-x is treated as /home/pan/x.
   while IFS= read -r -d '' d; do
     base=${d##*/}
-    mv "$d" "${d%/*}/$enc_dst${base#"$enc_src"}" && RENAMED=$((RENAMED + 1)) \
-      || echo "  Warn: rename failed: $d" >&2
-  done < <(find "$root" -depth -type d \( -name "$enc_src" -o -name "$enc_src-*" \) -print0)
+    newpath="${d%/*}/$ENC_DST${base#"$ENC_SRC"}"
+    if [ -e "$newpath" ]; then
+      # plain mv would nest the source inside the existing dir
+      echo "  Warn: rename target exists, skipped: $newpath" >&2
+    elif mv "$d" "$newpath"; then
+      RENAMED=$((RENAMED + 1))
+    else
+      echo "  Warn: rename failed: $d" >&2
+    fi
+  done < <(find "$root" -depth -type d \( -name "$ENC_SRC" -o -name "$ENC_SRC-*" \) -print0)
 
   # 2. text replacement. Selection is wide (grep -I skips binaries and
   #    sqlite); replacement is boundary-safe — the char after the home
   #    prefix must be non-name ([^a-zA-Z0-9_.-]) or end of line, so
   #    /home/fake-user never rewrites /home/fake-users/... occurrences.
+  #    The enc_* expressions convert dash-encoded path strings inside
+  #    file content (mirrors the dir-rename semantics above).
   while IFS= read -r -d '' f; do
     {
       sed -e "s|$SRC_HOME\([^a-zA-Z0-9_.-]\)|$DST_HOME\1|g" \
-          -e "s|$SRC_HOME\$|$DST_HOME|" "$f" > "$f.keep-conv" \
+          -e "s|$SRC_HOME\$|$DST_HOME|" \
+          -e "s|$ENC_SRC-|$ENC_DST-|g" \
+          -e "s|$ENC_SRC\$|$ENC_DST|" "$f" > "$f.keep-conv" \
         && mv "$f.keep-conv" "$f" \
         && CONVERTED=$((CONVERTED + 1))
     } || rm -f "$f.keep-conv"
-  done < <(grep -rIl --null "$SRC_HOME" "$root" 2>/dev/null || true)
+  done < <(grep -rIl --null -e "$SRC_HOME" -e "$ENC_SRC" "$root" 2>/dev/null || true)
 }
 
 if [ "$SRC_HOME" != "$DST_HOME" ]; then
-  for entry in $(ls -A "$STAGE"); do
-    convert_tree "$STAGE/$entry"
-  done
-  # stale-ref check with the same boundary — binaries/sqlite are expected
+  while IFS= read -r -d '' entrypath; do
+    convert_tree "$entrypath"
+  done < <(find "$STAGE" -mindepth 1 -maxdepth 1 -print0)
+  # stale-ref check with the same boundaries — binaries/sqlite are expected
   # to still match; anything else means we missed a text form.
   # (grep itself guarded: zero matches must not trip pipefail.)
-  STALE=$({ grep -rIlE "$SRC_HOME([^a-zA-Z0-9_.-]|$)" "$STAGE" 2>/dev/null || true; } | wc -l | tr -d ' ')
+  STALE=$({ grep -rIlE -e "$SRC_HOME([^a-zA-Z0-9_.-]|$)" -e "$ENC_SRC(-|$)" "$STAGE" 2>/dev/null || true; } | wc -l | tr -d ' ')
   if [ "$STALE" != "0" ]; then
     echo "  note: $STALE file(s) still reference $SRC_HOME (binaries/sqlite are never rewritten)"
   fi
@@ -218,14 +270,17 @@ fi
 
 # ── Conflict precheck (all modules checked before anything lands) ──
 CONFLICTS=()
-for entry in $(ls -A "$STAGE"); do
+while IFS= read -r -d '' entrypath; do
+  entry=${entrypath#"$STAGE/"}
   target="$DST_HOME/$entry"
   if [ -d "$target" ]; then
-    [ -n "$(ls -A "$target" 2>/dev/null)" ] && CONFLICTS+=("$target")
+    if [ -n "$(ls -A "$target" 2>/dev/null)" ]; then
+      CONFLICTS+=("$target")
+    fi
   elif [ -f "$target" ] && [ -s "$target" ]; then
     CONFLICTS+=("$target")
   fi
-done
+done < <(find "$STAGE" -mindepth 1 -maxdepth 1 -print0)
 
 if [ ${#CONFLICTS[@]} -gt 0 ] && [ "$FORCE" -eq 0 ]; then
   echo "restore: target exists and is not empty (use --force to rotate):" >&2
@@ -254,19 +309,29 @@ fi
 # ── Land ──
 TS=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$DST_HOME"
-for entry in $(ls -A "$STAGE"); do
+while IFS= read -r -d '' entrypath; do
+  entry=${entrypath#"$STAGE/"}
   target="$DST_HOME/$entry"
-  if [ -e "$target" ]; then
-    # only reachable in FORCE mode (or empty targets, which we overwrite)
-    if [ -d "$target" ] && [ -n "$(ls -A "$target" 2>/dev/null)" ]; then
-      mv "$target" "${target}.pre-restore-$TS"
-    elif [ -f "$target" ] && [ -s "$target" ]; then
-      mv "$target" "${target}.pre-restore-$TS"
+  if [ -d "$target" ]; then
+    if [ -n "$(ls -A "$target" 2>/dev/null)" ]; then
+      # non-empty: rotate (precheck already refused unless --force)
+      rot="${target}.pre-restore-$TS"
+      while [ -e "$rot" ]; do rot="${rot}x"; done
+      mv "$target" "$rot" || die "rotation failed: $target" 4
+      echo "  rotated: $rot"
+    else
+      # empty dir: mv would nest inside it — remove instead
+      rmdir "$target" 2>/dev/null || die "cannot remove empty dir: $target" 4
     fi
+  elif [ -f "$target" ] && [ -s "$target" ]; then
+    rot="${target}.pre-restore-$TS"
+    while [ -e "$rot" ]; do rot="${rot}x"; done
+    mv "$target" "$rot" || die "rotation failed: $target" 4
+    echo "  rotated: $rot"
   fi
-  mv "$STAGE/$entry" "$target"
+  mv "$entrypath" "$target" || die "cannot land: $target" 4
   echo "  restored: $target"
-done
+done < <(find "$STAGE" -mindepth 1 -maxdepth 1 -print0)
 
 # ── Hints ──
 for m in "${MODULES[@]}"; do

@@ -38,6 +38,7 @@ make_fixture_src() {
   echo "{\"projects\":{\"$src/workspace/keep\":{}}}" > "$src/.claude.json"
   mkdir -p "$src/.mind"
   echo "$src obs" > "$src/.mind/observations.jsonl"
+  echo "encoded $enc-keep ref" >> "$src/.mind/observations.jsonl"
   printf 'bin\x00%s' "$src" > "$src/.mind/memory.db"
   mkdir -p "$src/.codedb"
   echo "registry $src/x" > "$src/.codedb/registry.txt"
@@ -100,7 +101,7 @@ t4_dry_run_zero_write() {
   mkdir -p "$dst"
   bash "$RESTORE" "$run_dir" --to-home "$dst" --dry-run >/dev/null 2>&1
   [ $? -eq 0 ] || { echo "  dry-run exit != 0"; rm -rf "$tmp"; return 1; }
-  local leftovers; leftovers=$(ls -A "$dst" | grep -v '^$' || true)
+  local leftovers; leftovers=$(ls -A "$dst")
   [ -z "$leftovers" ] || { echo "  dry-run wrote: $leftovers"; rm -rf "$tmp"; return 1; }
   rm -rf "$tmp"
 }
@@ -131,6 +132,7 @@ t2_cross_home_conversion() {
   grep -q "\"cwd\":\"$dst/workspace/keep\"" "$dst/.claude/projects/$enc_dst-workspace-keep/s.jsonl" || { echo "  session cwd not converted"; rm -rf "$tmp"; return 1; }
   grep -q "\"$dst/hook.sh\"" "$dst/.claude/settings.json" || { echo "  settings.json not converted"; rm -rf "$tmp"; return 1; }
   grep -q "$dst obs" "$dst/.mind/observations.jsonl" || { echo "  observations not converted"; rm -rf "$tmp"; return 1; }
+  grep -q "encoded $enc_dst-keep ref" "$dst/.mind/observations.jsonl" || { echo "  encoded-in-content form not converted"; rm -rf "$tmp"; return 1; }
   # binary untouched: byte-identical to fixture
   cmp -s "$tmp/src/.mind/memory.db" "$dst/.mind/memory.db" || { echo "  memory.db was modified"; rm -rf "$tmp"; return 1; }
   # dash-encoded dir renames
@@ -178,6 +180,69 @@ t7_corrupt_tarball() {
 
 run "T5 legacy backup needs --from-home" t5_legacy_requires_from_home
 run "T7 corrupt tarball exits 4" t7_corrupt_tarball
+
+# --- T8: --from-home overrides manifest HOME_PATH ---
+t8_from_home_precedence() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local run_dir; run_dir=$(make_backup "$tmp") || { rm -rf "$tmp"; return 1; }
+  local dst; dst=$(mktemp -d) || { rm -rf "$tmp"; return 1; }
+  bash "$RESTORE" "$run_dir" --to-home "$dst" --from-home /home/fake-alt >/dev/null 2>&1 \
+    || { echo "  restore failed"; rm -rf "$tmp"; return 1; }
+  # override won: content keys keep the fixture's real home (unconverted)
+  grep -q "\"$tmp/src/workspace/keep\"" "$dst/.claude.json" \
+    || { echo "  override did not win over manifest"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T9: single-tarball src infers module and restores ---
+t9_single_tarball() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local run_dir; run_dir=$(make_backup "$tmp") || { rm -rf "$tmp"; return 1; }
+  local dst; dst=$(mktemp -d) || { rm -rf "$tmp"; return 1; }
+  cp "$run_dir/claude.linux.tar.gz" "$tmp/"
+  bash "$RESTORE" "$tmp/claude.linux.tar.gz" --to-home "$dst" --from-home "$tmp/src" >/dev/null 2>&1 \
+    || { echo "  single-tarball restore failed"; rm -rf "$tmp"; return 1; }
+  [ -f "$dst/.claude/settings.json" ] || { echo "  claude module not restored"; rm -rf "$tmp"; return 1; }
+  grep -q "\"$dst/hook.sh\"" "$dst/.claude/settings.json" \
+    || { echo "  conversion skipped in single-tarball mode"; rm -rf "$tmp"; return 1; }
+  [ ! -e "$dst/.mind" ] || { echo "  other modules leaked in"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T10: base-dir src picks the newest keep-* run-dir ---
+t10_base_dir_newest() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1
+  sleep 1
+  echo "newest-marker" > "$src/.claude/marker.txt"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1
+  local dst; dst=$(mktemp -d) || { rm -rf "$tmp"; return 1; }
+  bash "$RESTORE" "$tmp/base" --to-home "$dst" >/dev/null 2>&1 \
+    || { echo "  base-dir restore failed"; rm -rf "$tmp"; return 1; }
+  [ "$(cat "$dst/.claude/marker.txt" 2>/dev/null)" = "newest-marker" ] \
+    || { echo "  newest run-dir not picked"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T12: pre-existing EMPTY target dir does not nest ---
+t12_empty_dir_no_nesting() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local run_dir; run_dir=$(make_backup "$tmp") || { rm -rf "$tmp"; return 1; }
+  local dst="$tmp/dst"
+  mkdir -p "$dst/.claude"
+  bash "$RESTORE" "$run_dir" --to-home "$dst" >/dev/null 2>&1
+  [ $? -eq 0 ] || { echo "  exit != 0 with empty target dir"; rm -rf "$tmp"; return 1; }
+  [ -f "$dst/.claude/settings.json" ] || { echo "  settings.json not at expected depth"; rm -rf "$tmp"; return 1; }
+  [ ! -d "$dst/.claude/.claude" ] || { echo "  nested landing: .claude/.claude"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+run "T8 --from-home precedence" t8_from_home_precedence
+run "T9 single-tarball src" t9_single_tarball
+run "T10 base-dir picks newest run-dir" t10_base_dir_newest
+run "T12 empty target dir no nesting" t12_empty_dir_no_nesting
 
 echo
 echo "passed=$PASS_COUNT failed=$FAIL_COUNT"
