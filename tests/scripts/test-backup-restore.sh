@@ -302,6 +302,81 @@ run "T13 retention keeps only newest same-platform" t13_retention_keeps_newest
 run "T14 retention spares other platforms" t14_retention_spares_other_platform
 run "T15 KEEP_BACKUP_RETAIN override" t15_retain_env_override
 
+# Seed a run-dir owned by THIS machine (linux + current hostname).
+seed_own_dir() {
+  local dir="$1"
+  mkdir -p "$dir"
+  { echo "VERSION=2"; echo "PLATFORM=linux"; echo "HOSTNAME=$(hostname)"; } > "$dir/manifest.env"
+  echo old > "$dir/mind.linux.tar.gz"
+}
+
+# --- T16: current run survives against newer-named dirs; foreign spared ---
+t16_anchor_and_foreign() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  # clock-skewed other machine, other platform — must be spared
+  mkdir -p "$tmp/base/keep-20990101-000000"
+  { echo "VERSION=2"; echo "PLATFORM=macos"; echo "HOSTNAME=otherbox"; } > "$tmp/base/keep-20990101-000000/manifest.env"
+  # clock-skewed dir claiming THIS machine — ours, prunable
+  seed_own_dir "$tmp/base/keep-20990102-000000"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1 \
+    || { echo "  backup failed"; rm -rf "$tmp"; return 1; }
+  # {current, macos} ⟺ count=2 AND skewed gone AND macos present
+  local n
+  n=$(ls -d "$tmp"/base/keep-*/ 2>/dev/null | wc -l | tr -d ' ')
+  [ "$n" -eq 2 ] || { echo "  expected current + macos dirs, found $n"; rm -rf "$tmp"; return 1; }
+  [ ! -e "$tmp/base/keep-20990102-000000" ] || { echo "  skewed own dir not pruned"; rm -rf "$tmp"; return 1; }
+  [ -f "$tmp/base/keep-20990101-000000/manifest.env" ] || { echo "  foreign macos dir pruned"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T17: KEEP_BACKUP_RETAIN=0 disables pruning entirely ---
+t17_retain_zero_disables() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  seed_own_dir "$tmp/base/keep-20200101-000000"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux KEEP_BACKUP_RETAIN=0 \
+    bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1 \
+    || { echo "  backup failed"; rm -rf "$tmp"; return 1; }
+  [ -f "$tmp/base/keep-20200101-000000/manifest.env" ] \
+    || { echo "  RETAIN=0 still pruned"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T18: zero successful modules must NOT prune the previous good backup ---
+t18_empty_run_prunes_nothing() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local empty_home="$tmp/empty-home"
+  mkdir -p "$empty_home"
+  seed_own_dir "$tmp/base/keep-20200101-000000"
+  HOME="$empty_home" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1 \
+    || { echo "  empty run failed"; rm -rf "$tmp"; return 1; }
+  [ -f "$tmp/base/keep-20200101-000000/manifest.env" ] \
+    || { echo "  empty run pruned the good backup"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T19: non-timestamp keep-* names are outside the prune set ---
+t19_non_timestamp_names_spared() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  mkdir -p "$tmp/base/keep-manual-notes"
+  echo "do not delete" > "$tmp/base/keep-manual-notes/notes.txt"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1 \
+    || { echo "  backup failed"; rm -rf "$tmp"; return 1; }
+  [ -f "$tmp/base/keep-manual-notes/notes.txt" ] \
+    || { echo "  hand-placed keep-* dir was pruned"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+run "T16 current run anchored; foreign dirs spared" t16_anchor_and_foreign
+run "T17 RETAIN=0 disables pruning" t17_retain_zero_disables
+run "T18 empty run prunes nothing" t18_empty_run_prunes_nothing
+run "T19 non-timestamp keep-* spared" t19_non_timestamp_names_spared
+
 echo
 echo "passed=$PASS_COUNT failed=$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

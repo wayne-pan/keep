@@ -17,9 +17,11 @@
 #
 # Layout: <base>/keep-YYYYMMDD-HHMMSS/<module>.<platform>.tar.gz
 #         + manifest.env (platform, home, hostname, date, modules)
-# Retention: after a successful run, older same-platform run-dirs are
-#          pruned so only the newest KEEP_BACKUP_RETAIN remain. Other
-#          platforms' run-dirs in a shared base are never touched.
+# Retention: after a successful run, older run-dirs from THIS machine
+#          (manifest HOSTNAME+PLATFORM match) are pruned so only the
+#          newest KEEP_BACKUP_RETAIN remain. Foreign machines' backups
+#          in a shared base are never touched. keep-<YYYYMMDD>-* is a
+#          reserved namespace — anything else in the base is safe.
 # Fallback: base unwritable (e.g. macOS without /data) →
 #           ~/.claude/backups/keep-<ts>/ with a warning.
 # ============================================================
@@ -83,6 +85,7 @@ done
 # ── Run dir ──
 TS=$(date +%Y%m%d-%H%M%S)
 PLATFORM=$(detect_platform)
+HOST=$(hostname)
 
 make_run_dir() {
   local base="$1" d
@@ -158,33 +161,65 @@ done
   echo "VERSION=$VERSION"
   echo "PLATFORM=$PLATFORM"
   echo "HOME_PATH=$HOME"
-  echo "HOSTNAME=$(hostname)"
+  echo "HOSTNAME=$HOST"
   echo "USER=$(id -un)"
   echo "DATE=$TS"
   echo "MODULES=${DONE_MODULES[*]:-}"
 } > "$RUN_DIR/manifest.env"
 
-# ── Retention: keep only the newest $RETAIN same-platform run-dirs ──
+# ── Retention: keep only the newest $RETAIN of OUR run-dirs ──
+# "Ours" = manifest HOSTNAME+PLATFORM match this machine, or no manifest
+# at all (interrupted run — an incomplete run is never the machine's
+# authoritative copy: its last completed run-dir survives its own crash,
+# because retention only runs after a manifest lands).
 RETAIN="${KEEP_BACKUP_RETAIN:-1}"
 case "$RETAIN" in '' | *[!0-9]*) RETAIN=1 ;; esac
-if [ "$RETAIN" -gt 0 ]; then
+[ "$RETAIN" -le 9999 ] 2>/dev/null || RETAIN=1
+
+if [ "$RETAIN" -gt 0 ] && [ "${#DONE_MODULES[@]}" -gt 0 ]; then
+  # make the new backup durable before deleting the previous one
+  # (BSD sync takes no operands — fall back to a full sync there)
+  sync "$RUN_DIR"/* "$RUN_DIR" 2>/dev/null || sync
   i=0
+  pruned=0
+  spared=0
   while IFS= read -r d; do
-    d=${d%/}
-    i=$((i + 1))
-    if [ "$i" -le "$RETAIN" ]; then
-      continue
+    case "$d" in "$BACKUP_BASE"/*) ;; *) continue ;; esac
+    if [ "$d" = "$RUN_DIR" ]; then
+      continue # never prune the run we just wrote (anchor, not sort order)
     fi
-    # a manifest declaring another platform = that machine's backup in a
-    # shared base — not ours to prune. manifest-less keep-* dirs are
-    # interrupted runs of this platform.
-    plat=$(sed -n 's/^PLATFORM=//p' "$d/manifest.env" 2>/dev/null | head -1 || true)
-    if [ -n "$plat" ] && [ "$plat" != "$PLATFORM" ]; then
+    if [ "$d" -nt "$RUN_DIR" ]; then
+      continue # mtime newer than ours = another run in flight
+    fi
+    if [ -f "$d/manifest.env" ]; then
+      m_plat=$(sed -n 's/^PLATFORM=//p' "$d/manifest.env" 2>/dev/null | head -1 | tr -d '\r' || true)
+      m_host=$(sed -n 's/^HOSTNAME=//p' "$d/manifest.env" 2>/dev/null | head -1 | tr -d '\r' || true)
+      case "$m_plat" in
+        linux | macos) ;;
+        *)
+          spared=$((spared + 1))
+          continue # unknown/garbled manifest = not ours to judge
+          ;;
+      esac
+      if [ "$m_plat" != "$PLATFORM" ]; then
+        spared=$((spared + 1))
+        continue # another platform's backup in a shared base
+      fi
+      if [ -n "$m_host" ] && [ "$m_host" != "$HOST" ]; then
+        spared=$((spared + 1))
+        continue # another machine's backup, same platform
+      fi
+    fi
+    i=$((i + 1))
+    if [ "$i" -lt "$RETAIN" ]; then
       continue
     fi
     rm -rf "$d"
-    echo "  pruned old backup: $d"
-  done < <(ls -d "$BACKUP_BASE"/keep-*/ 2>/dev/null | sort -r)
+    pruned=$((pruned + 1))
+  done < <(ls -d "$BACKUP_BASE"/keep-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-* 2>/dev/null | LC_ALL=C sort -r)
+  if [ "$pruned" -gt 0 ] || [ "$spared" -gt 0 ]; then
+    echo "  pruned $pruned old backup run-dir(s), spared $spared foreign"
+  fi
 fi
 
 echo "  Done (${DONE_MODULES[*]:-none})"
