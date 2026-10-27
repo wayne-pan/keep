@@ -244,6 +244,64 @@ run "T9 single-tarball src" t9_single_tarball
 run "T10 base-dir picks newest run-dir" t10_base_dir_newest
 run "T12 empty target dir no nesting" t12_empty_dir_no_nesting
 
+# --- T13: retention keeps only the newest same-platform run-dir ---
+t13_retention_keeps_newest() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  # simulated interrupted run (tarball, no manifest) — must be pruned too
+  mkdir -p "$tmp/base/keep-19990101-000000"
+  echo stale > "$tmp/base/keep-19990101-000000/mind.linux.tar.gz"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1
+  sleep 1
+  echo "newest-marker" > "$src/.claude/marker.txt"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1 \
+    || { echo "  second backup failed"; rm -rf "$tmp"; return 1; }
+  local n; n=$(ls -d "$tmp"/base/keep-* 2>/dev/null | wc -l | tr -d ' ')
+  [ "$n" -eq 1 ] || { echo "  expected 1 run-dir, found $n"; rm -rf "$tmp"; return 1; }
+  [ "$(tar -xzOf "$tmp"/base/keep-*/claude.linux.tar.gz .claude/marker.txt 2>/dev/null)" = "newest-marker" ] \
+    || { echo "  surviving run-dir is not the newest"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T14: retention never prunes other-platform run-dirs (shared base) ---
+t14_retention_spares_other_platform() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  mkdir -p "$tmp/base/keep-20260101-000000"
+  { echo "VERSION=2"; echo "PLATFORM=macos"; echo "HOME_PATH=/Users/someone"; } \
+    > "$tmp/base/keep-20260101-000000/manifest.env"
+  echo macdata > "$tmp/base/keep-20260101-000000/claude.macos.tar.gz"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1 \
+    || { echo "  backup failed"; rm -rf "$tmp"; return 1; }
+  [ -f "$tmp/base/keep-20260101-000000/claude.macos.tar.gz" ] \
+    || { echo "  macos run-dir was pruned"; rm -rf "$tmp"; return 1; }
+  local n; n=$(ls -d "$tmp"/base/keep-* 2>/dev/null | wc -l | tr -d ' ')
+  [ "$n" -eq 2 ] || { echo "  expected linux+macos run-dirs, found $n"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+# --- T15: KEEP_BACKUP_RETAIN overrides the default of 1 ---
+t15_retain_env_override() {
+  local tmp; tmp=$(mktemp -d) || return 1
+  local src="$tmp/src"
+  make_fixture_src "$src"
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux KEEP_BACKUP_RETAIN=2 \
+    bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1
+  sleep 1
+  HOME="$src" KEEP_BACKUP_PLATFORM=linux KEEP_BACKUP_RETAIN=2 \
+    bash "$BACKUP" -d "$tmp/base" all >/dev/null 2>&1 \
+    || { echo "  second backup failed"; rm -rf "$tmp"; return 1; }
+  local n; n=$(ls -d "$tmp"/base/keep-* 2>/dev/null | wc -l | tr -d ' ')
+  [ "$n" -eq 2 ] || { echo "  RETAIN=2 should keep 2, found $n"; rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
+
+run "T13 retention keeps only newest same-platform" t13_retention_keeps_newest
+run "T14 retention spares other platforms" t14_retention_spares_other_platform
+run "T15 KEEP_BACKUP_RETAIN override" t15_retain_env_override
+
 echo
 echo "passed=$PASS_COUNT failed=$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

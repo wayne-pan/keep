@@ -12,9 +12,14 @@
 # Env:
 #   BACKUP_DIR             backup base (same as -d)
 #   KEEP_BACKUP_PLATFORM   override platform detection (tests)
+#   KEEP_BACKUP_RETAIN     same-platform run-dirs to keep (default 1;
+#                          0 disables pruning)
 #
 # Layout: <base>/keep-YYYYMMDD-HHMMSS/<module>.<platform>.tar.gz
 #         + manifest.env (platform, home, hostname, date, modules)
+# Retention: after a successful run, older same-platform run-dirs are
+#          pruned so only the newest KEEP_BACKUP_RETAIN remain. Other
+#          platforms' run-dirs in a shared base are never touched.
 # Fallback: base unwritable (e.g. macOS without /data) →
 #           ~/.claude/backups/keep-<ts>/ with a warning.
 # ============================================================
@@ -158,5 +163,28 @@ done
   echo "DATE=$TS"
   echo "MODULES=${DONE_MODULES[*]:-}"
 } > "$RUN_DIR/manifest.env"
+
+# ── Retention: keep only the newest $RETAIN same-platform run-dirs ──
+RETAIN="${KEEP_BACKUP_RETAIN:-1}"
+case "$RETAIN" in '' | *[!0-9]*) RETAIN=1 ;; esac
+if [ "$RETAIN" -gt 0 ]; then
+  i=0
+  while IFS= read -r d; do
+    d=${d%/}
+    i=$((i + 1))
+    if [ "$i" -le "$RETAIN" ]; then
+      continue
+    fi
+    # a manifest declaring another platform = that machine's backup in a
+    # shared base — not ours to prune. manifest-less keep-* dirs are
+    # interrupted runs of this platform.
+    plat=$(sed -n 's/^PLATFORM=//p' "$d/manifest.env" 2>/dev/null | head -1 || true)
+    if [ -n "$plat" ] && [ "$plat" != "$PLATFORM" ]; then
+      continue
+    fi
+    rm -rf "$d"
+    echo "  pruned old backup: $d"
+  done < <(ls -d "$BACKUP_BASE"/keep-*/ 2>/dev/null | sort -r)
+fi
 
 echo "  Done (${DONE_MODULES[*]:-none})"
