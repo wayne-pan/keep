@@ -1,34 +1,85 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # ============================================================
-# backup.sh — keep Backup
+# backup.sh — keep Backup (cross-platform)
 # Backs up keep modules independently or all at once.
+# Tarballs carry a platform suffix (linux/macos) so restore.sh
+# can convert home-dir prefixes when migrating between machines.
 #
 # Usage:
-#   ./scripts/backup.sh               # Full backup (all modules)
-#   ./scripts/backup.sh mind          # Mind data only (~/.mind)
-#   ./scripts/backup.sh claude        # Claude config only (~/.claude)
-#   ./scripts/backup.sh codedb        # codedb data only (~/.codedb)
+#   ./scripts/backup.sh                          # all modules
+#   ./scripts/backup.sh claude                   # one module
+#   ./scripts/backup.sh -d /data/backup/workspace claude
+# Env:
+#   BACKUP_DIR             backup base (same as -d)
+#   KEEP_BACKUP_PLATFORM   override platform detection (tests)
+#
+# Layout: <base>/keep-YYYYMMDD-HHMMSS/<module>.<platform>.tar.gz
+#         + manifest.env (platform, home, hostname, date, modules)
+# Fallback: base unwritable (e.g. macOS without /data) →
+#           ~/.claude/backups/keep-<ts>/ with a warning.
 # ============================================================
 
 set -euo pipefail
 
-BACKUP_DIR="${BACKUP_DIR:-$HOME/.claude/backups}"
-mkdir -p "$BACKUP_DIR"
+VERSION=2
+
+usage() {
+  cat <<'EOF'
+Usage: backup.sh [-d <backup-base>] [module ...]
+  module: mind | claude | codedb | all (default)
+  -d: backup base dir (env BACKUP_DIR; default /data/backup/workspace)
+EOF
+}
+
+detect_platform() {
+  if [ -n "${KEEP_BACKUP_PLATFORM:-}" ]; then
+    echo "$KEEP_BACKUP_PLATFORM"
+    return
+  fi
+  case "$(uname -s)" in
+    Linux*)  echo linux ;;
+    Darwin*) echo macos ;;
+    *)       uname -s | tr '[:upper:]' '[:lower:]' ;;
+  esac
+}
 
 # ── Module definitions ──
-# Each module: name | home_dir | tar_excludes
-declare -A MOD_DIR
+# Each module: name | home-relative dir | tar excludes
+declare -A MOD_DIR MOD_EXCLUDES
 MOD_DIR[mind]="$HOME/.mind"
 MOD_DIR[claude]="$HOME/.claude"
 MOD_DIR[codedb]="$HOME/.codedb"
-
-declare -A MOD_EXCLUDES
-MOD_EXCLUDES[mind]="--exclude=.git --exclude=venv --exclude=__pycache__ --exclude=*.db-shm --exclude=*.db-wal --exclude=backups"
+MOD_EXCLUDES[mind]="--exclude=.git --exclude=venv --exclude=venv.* --exclude=__pycache__ --exclude=*.db-shm --exclude=*.db-wal --exclude=backups"
 MOD_EXCLUDES[claude]="--exclude=.git --exclude=worktrees --exclude=__pycache__ --exclude=logs --exclude=backups"
 MOD_EXCLUDES[codedb]="--exclude=.git --exclude=__pycache__"
 
 # ── Parse args ──
-MODULE="${1:-all}"
+BACKUP_BASE="${BACKUP_DIR:-/data/backup/workspace}"
+MODULES=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -d)  [ $# -ge 2 ] || { usage >&2; exit 1; }; BACKUP_BASE="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    -*)  usage >&2; echo "Unknown option: $1" >&2; exit 1 ;;
+    *)   MODULES+=("$1"); shift ;;
+  esac
+done
+if [ ${#MODULES[@]} -eq 0 ] || [ "${MODULES[0]}" = "all" ]; then
+  MODULES=(mind claude codedb)
+fi
+for m in "${MODULES[@]}"; do
+  [ -n "${MOD_DIR[$m]:-}" ] || { usage >&2; echo "Unknown module: $m (available: mind, claude, codedb, all)" >&2; exit 1; }
+done
+
+# ── Run dir ──
+TS=$(date +%Y%m%d-%H%M%S)
+PLATFORM=$(detect_platform)
+if ! mkdir -p "$BACKUP_BASE" 2>/dev/null; then
+  BACKUP_BASE="$HOME/.claude/backups"
+  echo "  Warn: cannot create base, falling back to $BACKUP_BASE" >&2
+fi
+RUN_DIR="$BACKUP_BASE/keep-$TS"
+mkdir "$RUN_DIR" 2>/dev/null || { RUN_DIR="$BACKUP_BASE/keep-$TS-$$"; mkdir "$RUN_DIR"; }
 
 backup_module() {
   local name="$1"
@@ -36,45 +87,58 @@ backup_module() {
   local excludes="${MOD_EXCLUDES[$name]}"
 
   if [ ! -d "$dir" ]; then
-    echo "Skip: $name ($dir not found)"
-    return
+    echo "  Skip: $name ($dir not found)"
+    return 1
   fi
 
-  local outfile="$BACKUP_DIR/${name}.tar.gz"
-  local basepath=$(basename "$dir")
-  local parent=$(dirname "$dir")
+  local outfile="$RUN_DIR/${name}.${PLATFORM}.tar.gz"
+  # All module dirs are direct children of $HOME; claude also carries .claude.json
+  local -a srcs=("${dir##*/}")
+  if [ "$name" = claude ] && [ -f "$HOME/.claude.json" ]; then
+    srcs+=(".claude.json")
+  fi
 
-  local tar_err=$(mktemp)
-  if tar -czf "$outfile" $excludes -C "$parent" "$basepath" 2>"$tar_err"; then
-    local size=$(du -h "$outfile" | cut -f1)
+  local tar_err
+  tar_err=$(mktemp)
+  if tar -czf "$outfile" $excludes -C "$HOME" "${srcs[@]}" 2>"$tar_err"; then
+    local size
+    size=$(du -h "$outfile" | cut -f1)
     echo "  $name: $outfile ($size)"
   elif [ -f "$outfile" ] && [ -s "$outfile" ]; then
     # Partial backup (e.g. file changed during read) — still usable
-    local size=$(du -h "$outfile" | cut -f1)
+    local size
+    size=$(du -h "$outfile" | cut -f1)
     echo "  $name: $outfile ($size, warnings)"
   else
     echo "  $name: backup failed" >&2
     cat "$tar_err" >&2
     rm -f "$outfile" 2>/dev/null || true
+    rm -f "$tar_err"
+    return 1
   fi
   rm -f "$tar_err"
 }
 
 # ── Run ──
 echo "keep Backup"
+echo "  Platform: $PLATFORM  Run: $RUN_DIR"
 
-if [ "$MODULE" = "all" ]; then
-  echo "  Modules: mind claude codedb"
-  backup_module "mind"
-  backup_module "claude"
-  backup_module "codedb"
-elif [ -n "${MOD_DIR[$MODULE]:-}" ]; then
-  echo "  Module: $MODULE"
-  backup_module "$MODULE"
-else
-  echo "Unknown module: $MODULE" >&2
-  echo "Available: mind, claude, codedb, all" >&2
-  exit 1
-fi
+DONE_MODULES=()
+for m in "${MODULES[@]}"; do
+  if backup_module "$m"; then
+    DONE_MODULES+=("$m")
+  fi
+done
 
-echo "  Done"
+# ── Manifest (what restore.sh reads; written last to reflect reality) ──
+{
+  echo "VERSION=$VERSION"
+  echo "PLATFORM=$PLATFORM"
+  echo "HOME_PATH=$HOME"
+  echo "HOSTNAME=$(hostname)"
+  echo "USER=$(id -un)"
+  echo "DATE=$TS"
+  echo "MODULES=${DONE_MODULES[*]}"
+} > "$RUN_DIR/manifest.env"
+
+echo "  Done (${DONE_MODULES[*]:-none})"
