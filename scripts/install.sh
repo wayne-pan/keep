@@ -284,11 +284,21 @@ install_mx() {
   cp "$PROJECT_DIR/scripts/mx.sh" "$MX_PATH"
   chmod a+x "$MX_PATH"
 
+  # claude-auto: headless launcher that waits out 429 usage limits (same bin dir)
+  CA_PATH="$LOCAL_BIN/claude-auto"
+  if [ -f "$PROJECT_DIR/scripts/claude-auto.sh" ]; then
+    info "Copying claude-auto.sh..."
+    cp "$PROJECT_DIR/scripts/claude-auto.sh" "$CA_PATH"
+    chmod a+x "$CA_PATH"
+  else
+    warn "claude-auto.sh missing — skipped (mx core unaffected)"
+  fi
+
   # Initialize ~/.mx_config (mx.sh auto-creates on first run)
   if [ ! -f "$HOME/.mx_config" ]; then
     bash "$MX_PATH" status &>/dev/null || true
   fi
-  ok "mx + config"
+  ok "mx + config + claude-auto"
 }
 
 # ── Write ~/.mx_env (shared by Claude Code, Codex, etc.) ──
