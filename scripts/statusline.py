@@ -104,9 +104,10 @@ def load_pricing():
 ) = load_pricing()
 
 # Last-resort window in real_window()'s chain — same value as
-# MEASURED_WINDOW in hooks/handoff-*.sh: glm-5.3 on CC 2.1.293
-# (--debug-to-stderr). Normally shadowed by the .cc-window cache that
-# each render refreshes from CC's own context_window_size.
+# MEASURED_WINDOW in hooks/handoff-*.sh. Data points: glm-5.3 = 300k
+# (CC 2.1.293); glm-5.4[1m] = 1M (CC 2.1.317, this cache, 2026-11-23).
+# Normally shadowed by the .cc-window cache that each render refreshes
+# from CC's own context_window_size.
 COMPACT_TOKEN_LIMIT_DEFAULT = 300_000
 
 

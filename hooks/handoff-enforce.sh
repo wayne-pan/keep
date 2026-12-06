@@ -55,12 +55,13 @@ tp, tmp, warn_pct, doc_fresh_min = (
 # Real model window — CC publishes it only to the statusline (stdin
 # context_window.context_window_size), never to hooks, so the statusline
 # caches it to ~/.claude/.cc-window and we read it back: the trigger
-# stays a true 80% of the REAL window on every machine (300k for glm-5.3
-# on CC 2.1.293; 1M where CC resolves the [1m] variant). Chain:
+# stays a true 80% of the REAL window on every machine. Data points:
+# glm-5.3 = 300k (CC 2.1.293, --debug-to-stderr); glm-5.4[1m] = 1M
+# (CC 2.1.317, .cc-window cache, 2026-11-23). Chain:
 # KEEP_MODEL_WINDOW env (explicit per-machine override) > cache >
 # measured fallback. CLAUDE_CODE_AUTO_COMPACT_WINDOW stays a
 # shrink-only knob below whatever the real window is.
-MEASURED_WINDOW = 300_000  # glm-5.3 on CC 2.1.293 (--debug-to-stderr)
+MEASURED_WINDOW = 300_000  # conservative fallback; cache carries the live value
 
 # Absolute trigger floor — a big window (1M) must not postpone the first
 # handoff to 80% of it; snapshot by 256k regardless of the window size.
