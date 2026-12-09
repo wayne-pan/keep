@@ -8,7 +8,7 @@ All sprint state lives on disk under `.sprint/` — one root, two scopes. Contex
 
 | Scope | Holds | Lifecycle |
 |-------|-------|-----------|
-| `.sprint/<task>/` | STATE.yaml, RESEARCH.md, DECISIONS.md, CHECKPOINT.yaml, STUCK.md, PLAN.md, briefs, reports, review packages | Created at sprint start via `sprint-plan init <name>`, deleted at Ship via `sprint-plan clear` |
+| `.sprint/<task>/` | STATE.yaml, RESEARCH.md, DECISIONS.md, CHECKPOINT.yaml, STUCK.md, PLAN.md, briefs, reports, review packages | Created at sprint start via `sprint-plan init <name>`, deleted at Ship via `sprint-plan clear`; dirs untouched > `SPRINT_RETENTION_DAYS` (default 7) auto-pruned at next `init` |
 | `.sprint/` root | CURRENT anchor, KNOWLEDGE.md, FINDINGS.md, CODE_MAP.md, EXPERIMENTS.tsv, TRIPLETS.jsonl | Persists across sprints |
 
 ## Per-Task Directories + Anchor Protocol
@@ -141,8 +141,8 @@ Append-only — never delete, only add. This accumulates project knowledge acros
 
 ### Cleanup
 - `sprint-plan clear` at Ship phase completion (after Reflect) — removes the active task dir (STATE, PLAN, briefs, reports, review packages, CHECKPOINT) and the `.sprint/CURRENT` anchor
+- Auto-prune safety net: `sprint-plan init` removes task dirs where nothing (dir or any file inside) has been touched for > `SPRINT_RETENTION_DAYS` days (default 7; `0` disables) — abandoned sprints don't accumulate. The initialized task is never pruned; a dir with any recently-touched file survives, so resumed sprints are safe
 - `.sprint/` root persists: KNOWLEDGE.md and FINDINGS.md accumulate across sprints
-- Other task dirs (abandoned or past sprints) are untouched — inspect via `sprint-plan list`
 
 ## CHECKPOINT.yaml Schema
 

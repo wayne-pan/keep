@@ -20,6 +20,9 @@
 #   sprint-plan task-report <N>               # Print task-N-report.md path (touch empty if missing)
 #   sprint-plan review-package <BASE> <HEAD>  # Write git diff → review-<BASE>-<HEAD>.md, print path
 #   sprint-plan clear                         # rm -rf active task dir + remove anchor
+#
+# Retention: init auto-prunes task dirs untouched for > SPRINT_RETENTION_DAYS
+# (default 7, 0 disables) — sprints abandoned mid-flight don't pile up.
 
 set -euo pipefail
 
@@ -53,6 +56,33 @@ valid_name() {
     [ "$1" = "$r" ] && return 1
   done
   return 0
+}
+
+# Retention: task dirs are disposable state, but the Ship-phase `clear` is
+# advisory — sprints abandoned mid-flight would otherwise accumulate forever.
+# Every init prunes task dirs with NOTHING under them (dir included) touched
+# within the retention window. The file-level scan is load-bearing:
+# STATE.yaml/PLAN.md rewrites do not bump the dir's own mtime, so a resumed
+# multi-day sprint must survive via its fresh files. POSIX find only
+# (-mtime; no -printf/-newermt) for BSD/Linux portability. Symlinked dirs
+# are skipped — never rm -rf through a symlink. SPRINT_RETENTION_DAYS=0
+# disables pruning entirely.
+prune_stale_task_dirs() {
+  local keep="$1" days d recent pruned=""
+  days="${SPRINT_RETENTION_DAYS:-7}"
+  case "$days" in ''|*[!0-9]*) days=7 ;; esac
+  [ "$days" -gt 0 ] || return 0
+  [ -d "$SPRINT_DIR" ] || return 0
+  for d in "$SPRINT_DIR"/*/; do
+    [ -d "$d" ] || continue
+    [ -L "${d%/}" ] && continue
+    [ "$(basename "$d")" = "$keep" ] && continue
+    recent=$(find "$d" -mtime -"$days" 2>/dev/null || true)
+    [ -n "$recent" ] && continue
+    rm -rf "$d"
+    pruned="$pruned $(basename "$d")"
+  done
+  [ -z "$pruned" ] || echo "Note: pruned stale task dir(s) untouched >${days}d:$pruned" >&2
 }
 
 # Resolve the active task dir, with safety checks. Used by every command that
@@ -139,6 +169,7 @@ case "$cmd" in
       echo "Error: task name '$name' is reserved or invalid — pick another name." >&2
       exit 1
     fi
+    prune_stale_task_dirs "$name"
     if [ -f "$ANCHOR" ] && [ ! -L "$ANCHOR" ]; then
       prev=$(cat "$ANCHOR" 2>/dev/null || echo "")
       [ "$prev" = "$name" ] || echo "Note: switching active task from '$prev' to '$name' (previous dir kept)" >&2
@@ -149,7 +180,9 @@ case "$cmd" in
     ;;
 
   path)
-    echo "$(resolve_task_dir)"
+    # No echo-wrapper: `echo "$(cmd)"` swallows cmd's exit code, so a missing
+    # anchor would exit 0. resolve_task_dir already prints the path itself.
+    resolve_task_dir
     ;;
 
   list)
@@ -317,6 +350,12 @@ Anchor:
   sprint-checkpoint) read it back, so the path survives cd shifts and
   context compaction. Re-running init with an existing name resumes that
   task with all its state intact.
+
+Retention:
+  init auto-prunes task dirs untouched for > SPRINT_RETENTION_DAYS days
+  (default 7; set 0 to disable). The task being initialized is never
+  pruned, and a dir with any file touched inside the window survives —
+  resumed sprints are safe, only abandoned debris goes.
 EOF
     ;;
 

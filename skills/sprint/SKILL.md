@@ -34,7 +34,7 @@ Skip phases 1-2 only for trivial tasks (1 file, <5 lines).
 
 **Phase Boundary Protocol** (every phase transition): `sprint-checkpoint save <phase> <step>` → summarize phase outcome into the task dir's `STATE.yaml` (`$(sprint-plan path)/STATE.yaml`) → auto-enter next phase. Context pressure never pauses the sprint for a window switch — `.sprint/` is disk-backed and compaction-safe; after any compaction, re-read `STATE.yaml` and continue from the recorded step.
 
-**Sprint start (before Research)**: `sprint-plan init <task-slug>` — derive the slug from the feature name (e.g. `dry-run-flag`). Creates `.sprint/<task-slug>/` + anchors it in `.sprint/CURRENT`. One task = one directory: different sprints never overwrite each other's PLAN.md/STATE.yaml. Re-running `init` with an existing name resumes that task with all state intact.
+**Sprint start (before Research)**: `sprint-plan init <task-slug>` — derive the slug from the feature name (e.g. `dry-run-flag`). Creates `.sprint/<task-slug>/` + anchors it in `.sprint/CURRENT`. One task = one directory: different sprints never overwrite each other's PLAN.md/STATE.yaml. Re-running `init` with an existing name resumes that task with all state intact. `init` also auto-prunes task dirs untouched for > `SPRINT_RETENTION_DAYS` days (default 7) — abandoned sprints don't accumulate.
 
 ## Resource Check (Research start)
 
@@ -174,7 +174,7 @@ After writing PLAN.md, spawn **1 fresh sub-agent** (different context — not th
 
 **Anti-rationalization**: the coordinator reviewing its own plan does not count — self-approval is the trap this gate exists to break. The sub-agent must be fresh (no shared context with the planner).
 
-**Cleanup**: `sprint-plan clear` at Ship phase (after Reflect). Removes the active task dir + anchor file.
+**Cleanup**: `sprint-plan clear` at Ship phase (after Reflect). Removes the active task dir + anchor file. Safety net: `init` auto-prunes task dirs untouched for > `SPRINT_RETENTION_DAYS` days (default 7, `0` disables) — sprints abandoned before Ship don't pile up.
 
 ## State Management (Disk-Driven, Per-Task)
 
@@ -182,7 +182,7 @@ Everything lives under `.sprint/` — one root, two scopes:
 
 | Scope | Path | Holds | Lifecycle |
 |-------|------|-------|-----------|
-| Per-task | `.sprint/<task>/` | STATE.yaml, RESEARCH.md, DECISIONS.md, CHECKPOINT.yaml, PLAN.md, briefs, reports, review packages | Created at sprint start, deleted at Ship |
+| Per-task | `.sprint/<task>/` | STATE.yaml, RESEARCH.md, DECISIONS.md, CHECKPOINT.yaml, PLAN.md, briefs, reports, review packages | Created at sprint start, deleted at Ship; abandoned dirs auto-pruned at next `init` (>7d untouched) |
 | Cross-sprint | `.sprint/` root | KNOWLEDGE.md, FINDINGS.md, CODE_MAP.md, CURRENT anchor | Persists across sprints |
 
 One task = one directory — two sprints in the same repo never overwrite each other. `.sprint/` is gitignored and disk-backed, so context compaction is safe. Subagents consume plan artifacts as files (not pasted text). Full schemas and lifecycle: `references/state-machine.md`.
@@ -202,7 +202,7 @@ One task = one directory — two sprints in the same repo never overwrite each o
 | `review-*.md` | task dir | Diff packages for reviewer subagents |
 
 ```bash
-sprint-plan init <task-slug>               # at sprint start (before Research)
+sprint-plan init <task-slug>               # at sprint start (before Research; prunes stale dirs)
 sprint-checkpoint save <phase> <step>     # at each phase transition
 sprint-checkpoint resume                  # on sprint start
 sprint-plan write-plan << 'EOF' ... EOF   # after Design It Twice
