@@ -17,7 +17,9 @@ if [[ "$CMD" != *"git commit"* ]]; then
 fi
 
 # Get staged files, excluding markdown (docs legitimately discuss TODO/FIXME)
-STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null | grep -v '\.md$' || true)
+# and lockfiles (generated integrity hashes can contain XXX/TODO substrings —
+# content-addressed, not editable, not markers)
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null | grep -v -e '\.md$' -e 'package-lock.json' -e 'pnpm-lock.yaml' -e 'yarn.lock' || true)
 
 if [ -z "$STAGED_FILES" ]; then
   # Only markdown (or nothing) staged — skip the marker check
