@@ -138,6 +138,7 @@ mx opus         # Claude Opus 4.5
 mx deepseek     # Deepseek Chat
 mx qwen         # Qwen3 Max
 mx kimi         # KIMI for Coding
+mx relay        # Relay / 中转站 (default: https://api.tokenrouter.com)
 mx status       # Show current config
 # ... and more
 ```

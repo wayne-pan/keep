@@ -607,6 +607,7 @@ Unified model switching for both **Claude Code** and **Codex CLI** across 15+ mo
 | `mx longcat` / `mx lc` | LongCat Flash | api.longcat.chat |
 | `mx minimax` / `mx mm` | MiniMax M2 | api.minimax.io |
 | `mx litellm` | LiteLLM proxy | Custom BASE_URL |
+| `mx relay` / `mx tokenrouter` / `mx tr` | Relay / 中转站 | `RELAY_BASE_URL` (default: api.tokenrouter.com) |
 
 **Codex CLI models** (via `mx codex <model>`):
 

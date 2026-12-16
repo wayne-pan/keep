@@ -45,6 +45,7 @@ get_codex_endpoint() {
         minimax)  echo "https://api.minimax.io/v1" ;;
         seed)     echo "https://ark.cn-beijing.volces.com/api/v3" ;;
         litellm)  echo "litellm" ;;  # resolved dynamically below
+        relay)    echo "relay" ;;    # resolved dynamically below
     esac
 }
 # Model IDs and API keys are read from .mx_config (shared with Claude Code):
@@ -62,6 +63,7 @@ get_opencode_endpoint() {
         minimax)  echo "https://api.minimax.io/v1" ;;
         seed)     echo "https://ark.cn-beijing.volces.com/api/v3" ;;
         litellm)  echo "litellm" ;;  # resolved dynamically below
+        relay)    echo "relay" ;;    # resolved dynamically below
     esac
 }
 
@@ -141,6 +143,11 @@ CLAUDE_API_KEY=your-claude-api-key
 LITELLM_BASE_URL=your-litellm-base-url
 LITELLM_TOKEN=your-litellm-token
 LITELLM_MODEL=claude-sonnet-4-6
+
+# Relay / 中转站 (e.g. TokenRouter — use mx set relay <key>, mx set relay-url <url>, mx set relay-model <model>)
+RELAY_BASE_URL=https://api.tokenrouter.com
+RELAY_API_KEY=your-relay-api-key
+RELAY_MODEL=claude-sonnet-4-6
 
 # Model ID overrides (optional)
 DEEPSEEK_MODEL=deepseek-v3.2
@@ -461,6 +468,7 @@ PYEOF
     echo "   ARK_API_KEY: $(mask_presence ARK_API_KEY)"
     echo "   QWEN_API_KEY: $(mask_presence QWEN_API_KEY)"
     echo "   LITELLM_TOKEN: $(mask_presence LITELLM_TOKEN)"
+    echo "   RELAY_API_KEY: $(mask_presence RELAY_API_KEY)"
 }
 
 # Clean environment variables + settings.json managed keys
@@ -617,8 +625,23 @@ write_claude_settings() {
             timeout="600000"
             display_name="LiteLLM"
             ;;
+        "relay"|"tokenrouter"|"tr")
+            if ! is_effectively_set "$RELAY_API_KEY"; then
+                echo -e "${RED}Please configure RELAY_API_KEY (mx set relay <key>)${NC}" >&2; return 1
+            fi
+            base_url="${RELAY_BASE_URL:-https://api.tokenrouter.com}"
+            if ! is_effectively_set "$base_url"; then
+                base_url="https://api.tokenrouter.com"
+            fi
+            base_url="${base_url%/}"
+            api_url="$base_url"
+            auth_token="$RELAY_API_KEY"
+            model="${RELAY_MODEL:-${CLAUDE_MODEL:-claude-sonnet-4-6}}"
+            timeout="600000"
+            display_name="Relay"
+            ;;
         *)
-            echo -e "${RED}Usage: mx [deepseek|kimi|kimi-cn|qwen|glm|longcat|minimax|seed|claude|opus|haiku|litellm]${NC}" >&2
+            echo -e "${RED}Usage: mx [deepseek|kimi|kimi-cn|qwen|glm|longcat|minimax|seed|claude|opus|haiku|litellm|relay]${NC}" >&2
             return 1
             ;;
     esac
@@ -679,6 +702,7 @@ emit_codex_config() {
         "lc") target="longcat" ;;
         "mm") target="minimax" ;;
         "doubao") target="seed" ;;
+        "tokenrouter"|"tr") target="relay" ;;
     esac
 
     local endpoint="$(get_codex_endpoint "$target")"
@@ -694,16 +718,28 @@ emit_codex_config() {
         minimax)  model_var="MINIMAX_MODEL";   key_var="MINIMAX_API_KEY";   display_name="MiniMax" ;;
         seed)     model_var="SEED_MODEL";       key_var="ARK_API_KEY";       display_name="Seed" ;;
         litellm)  model_var="LITELLM_MODEL";   key_var="LITELLM_TOKEN";     display_name="LiteLLM" ;;
+        relay)    model_var="RELAY_MODEL";     key_var="RELAY_API_KEY";     display_name="Relay" ;;
     esac
 
     if [[ -z "$endpoint" || -z "$model_var" ]]; then
         echo -e "${RED}Unknown Codex provider: $target${NC}" >&2
-        echo -e "${YELLOW}Supported: deepseek, glm, kimi, qwen, longcat, minimax, seed, litellm${NC}" >&2
+        echo -e "${YELLOW}Supported: deepseek, glm, kimi, qwen, longcat, minimax, seed, litellm, relay${NC}" >&2
         return 1
     fi
 
     # Read model ID from shared .mx_config env var (same as Claude Code uses)
     local model_id="${!model_var}"
+
+    # Relay: endpoint is dynamic from config; default model falls back to Claude default
+    if [[ "$target" == "relay" ]]; then
+        endpoint="${RELAY_BASE_URL:-https://api.tokenrouter.com}"
+        if ! is_effectively_set "$endpoint"; then
+            endpoint="https://api.tokenrouter.com"
+        fi
+        endpoint="${endpoint%/}"
+        [[ -z "$model_id" ]] && model_id="${CLAUDE_MODEL:-claude-sonnet-4-6}"
+    fi
+
     if [[ -z "$model_id" ]]; then
         echo -e "${RED}Model not configured: $model_var (edit ~/.mx_config)${NC}" >&2
         return 1
@@ -788,6 +824,7 @@ emit_opencode_config() {
         "lc") target="longcat" ;;
         "mm") target="minimax" ;;
         "doubao") target="seed" ;;
+        "tokenrouter"|"tr") target="relay" ;;
     esac
 
     local endpoint="$(get_opencode_endpoint "$target")"
@@ -803,15 +840,27 @@ emit_opencode_config() {
         minimax)  model_var="MINIMAX_MODEL";   key_var="MINIMAX_API_KEY";   display_name="MiniMax" ;;
         seed)     model_var="SEED_MODEL";       key_var="ARK_API_KEY";       display_name="Seed" ;;
         litellm)  model_var="LITELLM_MODEL";   key_var="LITELLM_TOKEN";     display_name="LiteLLM" ;;
+        relay)    model_var="RELAY_MODEL";     key_var="RELAY_API_KEY";     display_name="Relay" ;;
     esac
 
     if [[ -z "$endpoint" || -z "$model_var" ]]; then
         echo -e "${RED}Unknown OpenCode provider: $target${NC}" >&2
-        echo -e "${YELLOW}Supported: deepseek, glm, kimi, qwen, longcat, minimax, seed, litellm${NC}" >&2
+        echo -e "${YELLOW}Supported: deepseek, glm, kimi, qwen, longcat, minimax, seed, litellm, relay${NC}" >&2
         return 1
     fi
 
     local model_id="${!model_var}"
+
+    # Relay: endpoint is dynamic from config; default model falls back to Claude default
+    if [[ "$target" == "relay" ]]; then
+        endpoint="${RELAY_BASE_URL:-https://api.tokenrouter.com}"
+        if ! is_effectively_set "$endpoint"; then
+            endpoint="https://api.tokenrouter.com"
+        fi
+        endpoint="${endpoint%/}"
+        [[ -z "$model_id" ]] && model_id="${CLAUDE_MODEL:-claude-sonnet-4-6}"
+    fi
+
     if [[ -z "$model_id" ]]; then
         echo -e "${RED}Model not configured: $model_var (edit ~/.mx_config)${NC}" >&2
         return 1
@@ -946,7 +995,7 @@ set_api_key() {
 
     if [[ -z "$provider" || -z "$api_key" ]]; then
         echo -e "${RED}Usage: mx set <provider> <api_key>${NC}" >&2
-        echo -e "${YELLOW}Providers: deepseek, glm, kimi, longcat, minimax, seed, qwen, claude${NC}" >&2
+        echo -e "${YELLOW}Providers: deepseek, glm, kimi, longcat, minimax, seed, qwen, claude, relay, relay-url, relay-model${NC}" >&2
         return 1
     fi
 
@@ -987,9 +1036,12 @@ set_api_key() {
         "token") env_var="LITELLM_TOKEN" ;;
         "url") env_var="LITELLM_BASE_URL" ;;
         "model") env_var="LITELLM_MODEL" ;;
+        "relay"|"tokenrouter"|"tr") env_var="RELAY_API_KEY" ;;
+        "relay-url"|"tokenrouter-url") env_var="RELAY_BASE_URL" ;;
+        "relay-model"|"tokenrouter-model") env_var="RELAY_MODEL" ;;
         *)
             echo -e "${RED}Unknown provider: $provider${NC}" >&2
-            echo -e "${YELLOW}Supported: deepseek, glm, kimi, longcat, minimax, seed, qwen, claude, token, url, model${NC}" >&2
+            echo -e "${YELLOW}Supported: deepseek, glm, kimi, longcat, minimax, seed, qwen, claude, token, url, model, relay, relay-url, relay-model${NC}" >&2
             return 1
             ;;
     esac
@@ -1042,6 +1094,7 @@ show_help() {
     echo "  qwen               - Qwen"
     echo "  glm, glm5          - GLM"
     echo "  litellm            - LiteLLM proxy"
+    echo "  relay, tokenrouter, tr - Relay / 中转站 (e.g. TokenRouter)"
     echo "  claude, sonnet, s  - Claude Sonnet 4.6"
     echo "  opus, o            - Claude Opus 4.7"
     echo "  haiku, h           - Claude Haiku 4.5"
@@ -1055,6 +1108,7 @@ show_help() {
     echo "  minimax            - MiniMax-M2.7"
     echo "  seed               - doubao-seed-code"
     echo "  litellm            - LiteLLM proxy"
+    echo "  relay, tokenrouter, tr - Relay / 中转站"
     echo ""
     echo -e "${YELLOW}OpenCode CLI models:${NC}"
     echo "  deepseek           - deepseek-v3.2"
@@ -1065,6 +1119,7 @@ show_help() {
     echo "  minimax            - MiniMax-M2.7"
     echo "  seed               - doubao-seed-code"
     echo "  litellm            - LiteLLM proxy"
+    echo "  relay, tokenrouter, tr - Relay / 中转站"
     echo ""
     echo -e "${YELLOW}Account Management:${NC}"
     echo "  save-account <name>     - Save current Claude Pro account"
@@ -1083,6 +1138,9 @@ show_help() {
     echo "  set url <url>      - Set LiteLLM base URL"
     echo "  set token <key>    - Set LiteLLM token"
     echo "  set model <model>  - Set LiteLLM model"
+    echo "  set relay <key>    - Set Relay / 中转站 API key"
+    echo "  set relay-url <url> - Set Relay base URL (default: https://api.tokenrouter.com)"
+    echo "  set relay-model <model> - Set Relay model"
     echo "  set env <KEY> <VALUE> - Set arbitrary env var in config"
     echo "  help, -h           - Show this help"
     echo ""
@@ -1100,21 +1158,21 @@ show_help() {
 # ── All valid model names (for routing) ──
 is_claude_model() {
     case "$1" in
-        deepseek|ds|kimi|kimi2|kimi-cn|qwen|glm|glm5|glm5.3|glm5.4|longcat|lc|minimax|mm|seed|doubao|claude|sonnet|s|opus|o|haiku|h|litellm) return 0 ;;
+        deepseek|ds|kimi|kimi2|kimi-cn|qwen|glm|glm5|glm5.3|glm5.4|longcat|lc|minimax|mm|seed|doubao|claude|sonnet|s|opus|o|haiku|h|litellm|relay|tokenrouter|tr) return 0 ;;
         *) return 1 ;;
     esac
 }
 
 is_codex_model() {
     case "$1" in
-        deepseek|ds|glm|kimi|qwen|longcat|lc|minimax|mm|seed|doubao) return 0 ;;
+        deepseek|ds|glm|kimi|qwen|longcat|lc|minimax|mm|seed|doubao|relay|tokenrouter|tr) return 0 ;;
         *) return 1 ;;
     esac
 }
 
 is_opencode_model() {
     case "$1" in
-        deepseek|ds|glm|kimi|qwen|longcat|lc|minimax|mm|seed|doubao) return 0 ;;
+        deepseek|ds|glm|kimi|qwen|longcat|lc|minimax|mm|seed|doubao|relay|tokenrouter|tr) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -1149,7 +1207,7 @@ main() {
                 write_claude_settings "$model"
             else
                 echo -e "${RED}Unknown Claude model: $model${NC}" >&2
-                echo -e "${YELLOW}Usage: mx claude [deepseek|glm|kimi|qwen|longcat|minimax|seed|sonnet|opus|haiku|litellm]${NC}" >&2
+                echo -e "${YELLOW}Usage: mx claude [deepseek|glm|kimi|qwen|longcat|minimax|seed|sonnet|opus|haiku|litellm|relay]${NC}" >&2
                 return 1
             fi
             ;;
@@ -1159,7 +1217,7 @@ main() {
             local model="${1:-}"
             if [[ -z "$model" ]]; then
                 echo -e "${YELLOW}Usage: mx codex <model>${NC}" >&2
-                echo -e "${YELLOW}Models: deepseek, glm, kimi, qwen, longcat, minimax, seed, litellm${NC}" >&2
+                echo -e "${YELLOW}Models: deepseek, glm, kimi, qwen, longcat, minimax, seed, litellm, relay${NC}" >&2
                 return 1
             fi
             emit_codex_config "$model"
@@ -1170,7 +1228,7 @@ main() {
             local model="${1:-}"
             if [[ -z "$model" ]]; then
                 echo -e "${YELLOW}Usage: mx opencode <model>${NC}" >&2
-                echo -e "${YELLOW}Models: deepseek, glm, kimi, qwen, longcat, minimax, seed, litellm${NC}" >&2
+                echo -e "${YELLOW}Models: deepseek, glm, kimi, qwen, longcat, minimax, seed, litellm, relay${NC}" >&2
                 return 1
             fi
             emit_opencode_config "$model"
