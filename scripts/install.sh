@@ -10,7 +10,7 @@
 #   ./scripts/install.sh --help       # Show help
 #
 # Optional env vars:
-#   CLAUDE_VERSION    — Claude Code version (default: 2.1.77)
+#   CLAUDE_VERSION    — Claude Code version (default: latest; set to pin a version)
 #   NODE_VERSION      — Node.js version (default: 22.22.1, must be v22.x)
 #   SKIP_SMOKE_TEST   — Set to "1" to skip smoke tests
 #
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 # ── Config ──
-CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.77}"
+CLAUDE_VERSION="${CLAUDE_VERSION:-}"
 NODE_VERSION="${NODE_VERSION:-22.22.1}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -485,11 +485,17 @@ install_claude_code_cli() {
     ok "Claude Code CLI (already installed)"
     return
   fi
-  info "Installing Claude Code v${CLAUDE_VERSION}..."
-  if [ "$PLATFORM" = "ubuntu" ]; then
-    sudo npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}"
+  local claude_pkg="@anthropic-ai/claude-code"
+  if [ -n "$CLAUDE_VERSION" ]; then
+    claude_pkg="@anthropic-ai/claude-code@${CLAUDE_VERSION}"
+    info "Installing Claude Code v${CLAUDE_VERSION}..."
   else
-    npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}"
+    info "Installing Claude Code (latest)..."
+  fi
+  if [ "$PLATFORM" = "ubuntu" ]; then
+    sudo npm install -g "$claude_pkg"
+  else
+    npm install -g "$claude_pkg"
   fi
   ok "Claude Code CLI"
 }
