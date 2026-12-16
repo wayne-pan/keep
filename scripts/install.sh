@@ -321,6 +321,11 @@ ENVEOF
 
 mx() {
   "$HOME/.local/bin/mx.sh" "$@"
+  local _mx_rc=$?
+  if [ "${1:-}" = "set" ] && [ -f "$HOME/.mx_env" ]; then
+    . "$HOME/.mx_env" >/dev/null 2>&1
+  fi
+  return $_mx_rc
 }
 ENVEOF
 

@@ -67,6 +67,18 @@ get_opencode_endpoint() {
     esac
 }
 
+# Relay endpoint for OpenAI-compatible clients (Codex/OpenCode).
+# Root URLs (no path) need /v1 appended; explicit paths are used as-is.
+resolve_relay_openai_endpoint() {
+    local u="${RELAY_BASE_URL:-https://api.tokenrouter.com}"
+    is_effectively_set "$u" || u="https://api.tokenrouter.com"
+    u="${u%/}"
+    if [[ "$u" =~ ^https?://[^/]+$ ]]; then
+        u="$u/v1"
+    fi
+    echo "$u"
+}
+
 # Load config: environment variables take priority, config file supplements
 load_config() {
     # Create config file if not exists
@@ -732,11 +744,7 @@ emit_codex_config() {
 
     # Relay: endpoint is dynamic from config; default model falls back to Claude default
     if [[ "$target" == "relay" ]]; then
-        endpoint="${RELAY_BASE_URL:-https://api.tokenrouter.com}"
-        if ! is_effectively_set "$endpoint"; then
-            endpoint="https://api.tokenrouter.com"
-        fi
-        endpoint="${endpoint%/}"
+        endpoint="$(resolve_relay_openai_endpoint)"
         [[ -z "$model_id" ]] && model_id="${CLAUDE_MODEL:-claude-sonnet-4-6}"
     fi
 
@@ -853,11 +861,7 @@ emit_opencode_config() {
 
     # Relay: endpoint is dynamic from config; default model falls back to Claude default
     if [[ "$target" == "relay" ]]; then
-        endpoint="${RELAY_BASE_URL:-https://api.tokenrouter.com}"
-        if ! is_effectively_set "$endpoint"; then
-            endpoint="https://api.tokenrouter.com"
-        fi
-        endpoint="${endpoint%/}"
+        endpoint="$(resolve_relay_openai_endpoint)"
         [[ -z "$model_id" ]] && model_id="${CLAUDE_MODEL:-claude-sonnet-4-6}"
     fi
 
@@ -1071,6 +1075,21 @@ set_api_key() {
     else
         echo -e "   ${BLUE}${env_var}${NC} = [Set] ${api_key:0:4}...${api_key:key_len-4:4}"
     fi
+
+    # Current shell may still export the old value (~/.mx_env), which shadows the config
+    local current_val="${!env_var}"
+    if [[ -n "$current_val" && "$current_val" != "$api_key" ]]; then
+        echo -e "${YELLOW}Note: current shell still exports ${env_var}=${current_val} (env takes priority).${NC}" >&2
+        echo -e "${YELLOW}Run 'source ~/.mx_env' or open a new shell before switching models.${NC}" >&2
+    fi
+
+    # Config edits do not rewrite tool configs; remind how to apply
+    case "$env_var" in
+        RELAY_API_KEY|RELAY_BASE_URL|RELAY_MODEL)
+            echo -e "${YELLOW}Apply with: mx relay (Claude Code) / mx opencode relay / mx codex relay${NC}" >&2 ;;
+        LITELLM_TOKEN|LITELLM_BASE_URL|LITELLM_MODEL)
+            echo -e "${YELLOW}Apply with: mx litellm / mx opencode litellm / mx codex litellm${NC}" >&2 ;;
+    esac
 }
 
 # Show help
