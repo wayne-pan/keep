@@ -911,6 +911,7 @@ PYEOF
 
 # ── Handle --adapter codex/opencode (needs functions defined above) ──
 if [ "${CODEX_ADAPTER:-}" = "true" ]; then
+  install_codex_cli  # latest (no version pin); set up via npm when missing
   install_opencode_cli  # also install opencode if available
   deploy_codex_harness
   exit 0
