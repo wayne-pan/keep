@@ -2,7 +2,7 @@
 # ============================================================
 # install.sh — keep Deployer
 # Deploys complete Claude Code stack on a fresh machine.
-# Tested on Ubuntu/Debian, Arch Linux, macOS (including WSL2)
+# Supports Arch, Debian/Ubuntu, Fedora/RHEL, openSUSE, Alpine, Void, macOS (including WSL2)
 #
 # Usage:
 #   ./scripts/install.sh              # Full stack install
@@ -93,18 +93,149 @@ deploy_mixed_dir() {
 # ── Platform detection ──
 detect_platform() {
   case "$(uname -s)" in
-    Darwin) echo "macos" ;;
-    Linux)
+    Darwin) echo "macos"; return ;;
+    Linux) ;;
+    *) die "Unsupported OS: $(uname -s)" ;;
+  esac
+  local id="" id_like="" ids=""
+  if [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    id="${ID:-}"
+    id_like="${ID_LIKE:-}"
+  fi
+  if [ -z "$id" ] && [ -r /etc/arch-release ]; then id="arch"; fi
+  if [ -z "$id" ] && [ -r /etc/debian_version ]; then id="debian"; fi
+  ids=" $(printf '%s %s' "$id" "$id_like" | tr '[:upper:]' '[:lower:]') "
+  case "$ids" in
+    *" arch "*|*" omarchy "*|*" manjaro "*|*" endeavouros "*|*" garuda "*|*" artix "*|*" cachyos "*)
+      echo "arch" ;;
+    *" ubuntu "*|*" debian "*|*" linuxmint "*|*" pop "*|*" kali "*|*" raspbian "*|*" zorin "*|*" neon "*)
+      echo "ubuntu" ;;
+    *" fedora "*|*" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*|*" nobara "*|*" bazzite "*|*" ol "*)
+      echo "fedora" ;;
+    *" opensuse "*|*" opensuse-tumbleweed "*|*" opensuse-leap "*|*" suse "*|*" sles "*|*" sled "*)
+      echo "suse" ;;
+    *" alpine "*) echo "alpine" ;;
+    *" void "*)   echo "void" ;;
+    *" gentoo "*) echo "gentoo" ;;
+    *" nixos "*)  echo "nixos" ;;
+    *)
       if [ -f /etc/arch-release ]; then echo "arch"
       elif [ -f /etc/debian_version ] || command -v apt-get &>/dev/null; then echo "ubuntu"
       elif [ -f /etc/fedora-release ]; then echo "fedora"
+      elif command -v zypper &>/dev/null; then echo "suse"
+      elif command -v apk &>/dev/null; then echo "alpine"
+      elif command -v xbps-install &>/dev/null; then echo "void"
       else echo "linux-generic"
-      fi
-      ;;
-    *) die "Unsupported OS: $(uname -s)" ;;
+      fi ;;
   esac
 }
 PLATFORM="$(detect_platform)"
+
+# ── Package helpers ──
+APT_REFRESHED=false
+
+run_root() {
+  if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+# pkg_manager — detect the system package manager
+pkg_manager() {
+  if command -v pacman &>/dev/null; then echo pacman
+  elif command -v apt-get &>/dev/null; then echo apt
+  elif command -v dnf &>/dev/null; then echo dnf
+  elif command -v yum &>/dev/null; then echo yum
+  elif command -v zypper &>/dev/null; then echo zypper
+  elif command -v apk &>/dev/null; then echo apk
+  elif command -v xbps-install &>/dev/null; then echo xbps
+  elif [ "$(uname -s)" = "Darwin" ] && command -v brew &>/dev/null; then echo brew
+  fi
+}
+
+# pkg_available <pkg> — check whether a package exists in configured repos
+pkg_available() {
+  local pkg="$1" mgr
+  mgr="$(pkg_manager)"
+  case "$mgr" in
+    pacman)  pacman -Si "$pkg" &>/dev/null ;;
+    apt)     apt-cache show "$pkg" &>/dev/null ;;
+    dnf|yum) "$mgr" list --available "$pkg" 2>/dev/null | grep -qE "^${pkg}([.-]|$)" ;;
+    zypper)  zypper --non-interactive info "$pkg" &>/dev/null ;;
+    apk)     apk search -x "$pkg" 2>/dev/null | grep -q . ;;
+    xbps)    xbps-query -Rs "$pkg" 2>/dev/null | grep -q . ;;
+    brew)    brew info "$pkg" &>/dev/null || brew info --cask "$pkg" &>/dev/null ;;
+    *)       return 1 ;;
+  esac
+}
+
+# pkg_install <pkg...> — install packages via the system package manager
+pkg_install() {
+  local mgr
+  mgr="$(pkg_manager)"
+  [ -n "$mgr" ] || return 1
+  case "$mgr" in
+    pacman)
+      run_root pacman -Sy --noconfirm --needed "$@" >/dev/null 2>&1
+      ;;
+    apt)
+      if [ "$APT_REFRESHED" = false ]; then
+        run_root apt-get update -qq >/dev/null 2>&1 || true
+        APT_REFRESHED=true
+      fi
+      run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null
+      ;;
+    dnf)
+      run_root dnf install -y -q "$@" >/dev/null
+      ;;
+    yum)
+      run_root yum install -y -q "$@" >/dev/null
+      ;;
+    zypper)
+      run_root zypper --non-interactive --quiet install "$@" >/dev/null
+      ;;
+    apk)
+      run_root apk add --no-cache "$@" >/dev/null
+      ;;
+    xbps)
+      run_root xbps-install -Sy "$@" >/dev/null
+      ;;
+    brew)
+      local p
+      for p in "$@"; do
+        if brew info --cask "$p" &>/dev/null; then
+          brew install --cask "$p" >/dev/null || return 1
+        else
+          brew install "$p" >/dev/null || return 1
+        fi
+      done
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# system_pkg_install <candidate...> — install the first candidate available in system repos
+system_pkg_install() {
+  local pkg
+  for pkg in "$@"; do
+    if pkg_available "$pkg"; then
+      if pkg_install "$pkg"; then return 0; fi
+      return 1
+    fi
+  done
+  return 1
+}
+
+# npm_install_global <pkg> — install globally, escalating to sudo when npm's global root is not writable
+npm_install_global() {
+  local pkg="$1" npm_root
+  npm_root="$(npm root -g 2>/dev/null || true)"
+  if [ "$(id -u)" -eq 0 ] || { [ -n "$npm_root" ] && [ -w "$npm_root" ]; }; then
+    npm install -g "$pkg"
+  else
+    sudo npm install -g "$pkg"
+  fi
+}
 
 # ── Args ──
 ADAPTERS_DIR="$SCRIPT_DIR/adapters"
@@ -402,28 +533,16 @@ install_system_deps() {
     return
   fi
   info "Installing system deps: ${missing[*]}"
-  case "$PLATFORM" in
-    ubuntu)
-      sudo apt-get update -qq
-      sudo apt-get install -y -qq git curl jq 2>/dev/null || true
-      ;;
-    arch)
-      sudo pacman -Sy --noconfirm --needed git curl jq 2>/dev/null || true
-      ;;
-    macos)
-      if command -v brew &>/dev/null; then
-        brew install git curl jq 2>/dev/null || true
-      else
-        warn "No Homebrew found; skipping system deps. Install manually if needed."
-      fi
-      ;;
-    fedora)
-      sudo dnf install -y git curl jq 2>/dev/null || true
-      ;;
-    linux-generic)
-      warn "Unknown Linux distro; install git curl jq manually."
-      ;;
-  esac
+  if [ -z "$(pkg_manager)" ]; then
+    warn "No supported package manager detected; install ${missing[*]} manually."
+    return
+  fi
+  pkg_install "${missing[@]}" || {
+    local p
+    for p in "${missing[@]}"; do
+      pkg_install "$p" 2>/dev/null || warn "$p: install failed via $(pkg_manager), skipping"
+    done
+  }
 }
 install_system_deps
 ok "System dependencies"
@@ -436,14 +555,12 @@ install_ugrep() {
     return
   fi
   info "Installing ugrep..."
-  case "$PLATFORM" in
-    ubuntu)        sudo apt-get install -y -qq ugrep 2>/dev/null || warn "ugrep: apt install failed, skipping" ;;
-    fedora)        sudo dnf install -y ugrep 2>/dev/null || warn "ugrep: dnf install failed, skipping" ;;
-    arch)          sudo pacman -Sy --noconfirm --needed ugrep 2>/dev/null || warn "ugrep: pacman install failed, skipping" ;;
-    macos)         brew install ugrep 2>/dev/null || warn "ugrep: brew install failed, skipping" ;;
-    linux-generic) warn "ugrep: unknown distro, install manually (apt/dnf/pacman install ugrep)" ;;
-  esac
-  command -v ugrep &>/dev/null && ok "ugrep" || warn "ugrep not available"
+  if pkg_install ugrep; then
+    ok "ugrep"
+  else
+    warn "ugrep: install failed via $(pkg_manager), skipping"
+  fi
+  command -v ugrep &>/dev/null || warn "ugrep not available"
 }
 install_ugrep
 
@@ -491,17 +608,23 @@ install_claude_code_cli() {
     return
   fi
   local claude_pkg="@anthropic-ai/claude-code"
+  if [ -z "$CLAUDE_VERSION" ] && system_pkg_install claude-code && command -v claude &>/dev/null; then
+    ok "Claude Code CLI (system package)"
+    return
+  fi
+  if [ -z "$CLAUDE_VERSION" ] && command -v curl &>/dev/null \
+     && curl -fsSL https://claude.ai/install.sh | bash 2>/dev/null \
+     && command -v claude &>/dev/null; then
+    ok "Claude Code CLI (official installer)"
+    return
+  fi
   if [ -n "$CLAUDE_VERSION" ]; then
     claude_pkg="@anthropic-ai/claude-code@${CLAUDE_VERSION}"
     info "Installing Claude Code v${CLAUDE_VERSION}..."
   else
     info "Installing Claude Code (latest)..."
   fi
-  if [ "$PLATFORM" = "ubuntu" ]; then
-    sudo npm install -g "$claude_pkg"
-  else
-    npm install -g "$claude_pkg"
-  fi
+  npm_install_global "$claude_pkg"
   ok "Claude Code CLI"
 }
 install_claude_code_cli
@@ -562,8 +685,12 @@ install_codex_cli() {
     ok "codex CLI (already installed)"
     return
   fi
+  if system_pkg_install openai-codex codex && command -v codex &>/dev/null; then
+    ok "codex CLI (system package)"
+    return
+  fi
   info "Installing Codex CLI..."
-  if npm install -g "@openai/codex" 2>/dev/null; then
+  if npm_install_global "@openai/codex" 2>/dev/null; then
     ok "codex CLI"
   else
     warn "codex CLI: install failed, skipping"
@@ -577,11 +704,15 @@ install_opencode_cli() {
     ok "opencode CLI (already installed)"
     return
   fi
+  if system_pkg_install opencode && command -v opencode &>/dev/null; then
+    ok "opencode CLI (system package)"
+    return
+  fi
   info "Installing OpenCode CLI..."
   # Try curl installer first (official), fallback to npm
   if curl -fsSL https://opencode.ai/install | bash 2>/dev/null; then
     ok "opencode CLI"
-  elif npm install -g opencode-ai 2>/dev/null; then
+  elif npm_install_global opencode-ai 2>/dev/null; then
     ok "opencode CLI"
   else
     warn "opencode CLI: install failed, skipping"
