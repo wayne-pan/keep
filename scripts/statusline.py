@@ -451,11 +451,12 @@ def render(ctx):
     model = data.get("model", {}).get("display_name", "?")
     cwd = data.get("cwd", "")
 
-    # Context — context_window_size is the model's full window (1M for a model
-    # CC doesn't recognize), while used_percentage is relative to the
-    # auto-compact window (CLAUDE_CODE_AUTO_COMPACT_WINDOW). Multiplying the
-    # two inflated usage (1M * 100% at compaction); take absolute usage from
-    # current_usage and display against the effective auto-compact window.
+    # Context — context_window_size is the model's full window (1M for
+    # deepseek-v4.1-flash), while used_percentage is relative to CC's effective
+    # auto-compact window (model window, or the explicit shrink window when
+    # CLAUDE_CODE_AUTO_COMPACT_WINDOW is set). Multiplying the two inflated
+    # usage (1M * 100% at compaction); take absolute usage from current_usage
+    # and display against the effective window.
     cw = data.get("context_window", {}) or {}
     stdin_total = cw.get("context_window_size") or None
     cc_used_pct = cw.get("used_percentage") or 0
@@ -483,9 +484,9 @@ def render(ctx):
 
     env_window, compact_limit = get_compact_config()
     model_ctx = get_context_size(model)
-    # CC compacts at the env window when it is below the model's window, so
-    # that is the denominator the user cares about (320k, not the 1M model
-    # max). With no stdin payload, trust the env window over stale pricing.
+    # An explicit CLAUDE_CODE_AUTO_COMPACT_WINDOW shrinks the model window
+    # (CC compacts there); otherwise show the model's own window. With no
+    # stdin payload, trust the env window over stale pricing.
     if stdin_total:
         shrink = env_window if (env_window and compact_limit) else None
         total_ctx = min(stdin_total, shrink) if shrink else stdin_total

@@ -1156,14 +1156,9 @@ H = "$HOME/.claude/hooks"
 def get_defaults():
     return {
         "env": {
-            # Compact-follows-handoff chaining: this is the COMPACT-TIMING
-            # knob (the only one the CC binary reads), not a display knob.
-            # 320k is chosen so 80% x 320k = 256k = the hooks' FIXED_TRIGGER
-            # floor exactly — handoff fires AT 256k (the cap shown in the
-            # statusline), CC auto-compacts at ~300k (env - 20k reserve),
-            # and the session CONTINUES (post-compact-bridge points at the
-            # snapshot). Same chain on every machine.
-            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "320000",
+            # No CLAUDE_CODE_AUTO_COMPACT_WINDOW: CC uses the model-native
+            # window (1M for deepseek-v4.1-flash). Pinning it to 320k capped
+            # 1M-window models at 320k and made the statusline show /320k.
             "DISABLE_TELEMETRY": "1",
             "DISABLE_INSTALLATION_CHECKS": "1"
         },
@@ -1306,9 +1301,9 @@ FORCE_OVERWRITE = set()
 def deep_merge(existing, defaults):
     """Add defaults into existing. Never overwrites except FORCE_OVERWRITE
     keys — with one carve-out: env keys present in defaults are MANAGED by
-    the installer (defaults win), so a value change like 256000 -> 320000
-    actually reaches machines that already carry the older value. Machine-
-    local env keys (API tokens, model config) are untouched."""
+    the installer (defaults win), so a value change like DISABLE_TELEMETRY
+    0 -> 1 actually reaches machines that already carry the older value.
+    Machine-local env keys (API tokens, model config) are untouched."""
     result = dict(existing) if existing else {}
     for key, dval in defaults.items():
         if key in FORCE_OVERWRITE:
@@ -1369,6 +1364,12 @@ def normalize_hooks(s):
 normalize_hooks(existing)
 
 merged = deep_merge(existing, get_defaults())
+
+# Managed env keys from older installs. deep_merge never deletes, so without
+# this a stale 320k auto-compact cap would keep shrinking 1M-window models.
+for _retired in ("CLAUDE_CODE_AUTO_COMPACT_WINDOW",):
+    if isinstance(merged.get("env"), dict):
+        merged["env"].pop(_retired, None)
 
 with open(settings_path, "w") as f:
     json.dump(merged, f, indent=2)
