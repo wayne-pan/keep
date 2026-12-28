@@ -91,6 +91,22 @@ test_overflow_after_last_success_yields() {
   [ "$rc" -eq 0 ] && echo "$out" | grep -q yielding && [ "$n" -eq 0 ]
 }
 
+test_overflow_beyond_200_lines_yields() {
+  local tmp; tmp=$(fresh); export KEEP_HANDOFF_DIR="$tmp"
+  local tp="$tmp/transcript.jsonl"
+  { usage_line 195000
+    err_line 'API Error: 400 ... prompt is too long: 210323 tokens > 200000 maximum'
+    for _ in $(seq 1 250); do
+      printf '{"type":"user","message":{"content":"filler"}}\n'
+    done
+  } > "$tp"
+  local out rc n
+  out=$(hook_run "$(payload "$tp")"); rc=$?
+  n=$(autos "$tmp")
+  unset KEEP_HANDOFF_DIR; rm -rf "$tmp"
+  [ "$rc" -eq 0 ] && echo "$out" | grep -q yielding && [ "$n" -eq 0 ]
+}
+
 test_cn_overflow_yields() {
   local tmp; tmp=$(fresh); export KEEP_HANDOFF_DIR="$tmp"
   local tp="$tmp/transcript.jsonl"
@@ -169,6 +185,7 @@ run "fresh doc allows compact, no snapshot"        test_fresh_doc_allows
 run "missing doc auto-snapshots (mode 600 + tp)"   test_missing_doc_autosnap
 run "stale doc (>60min) auto-snapshots"            test_stale_doc_autosnap
 run "overflow after last success yields"           test_overflow_after_last_success_yields
+run "overflow beyond 200 lines still yields"       test_overflow_beyond_200_lines_yields
 run "CN overflow wording yields"                   test_cn_overflow_yields
 run "recovered overflow auto-snapshots"            test_recovered_overflow_autosnap
 run "non-overflow API error (429) auto-snapshots"  test_nonoverflow_error_autosnap

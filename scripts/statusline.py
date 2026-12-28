@@ -39,6 +39,8 @@ _BUILTIN_PRICING = {
     "sonnet": {"in": 3, "out": 15},
     "haiku": {"in": 0.8, "out": 4},
     "glm-5": {"in": 0.5, "out": 0.5},
+    "glm-5.2": {"in": 0.5, "out": 0.5},
+    "deepseek-v4.1-flash": {"in": 0.27, "out": 1.10},
     "deepseek": {"in": 0.27, "out": 1.10},
     "kimi": {"in": 0.6, "out": 0.6},
     "qwen3": {"in": 0.5, "out": 2.0},
@@ -49,7 +51,9 @@ _BUILTIN_CONTEXTS = {
     "sonnet": 200_000,
     "haiku": 200_000,
     "glm-5": 200_000,
+    "glm-5.2": 1_000_000,
     "glm-4": 128_000,
+    "deepseek-v4.1-flash": 1_000_000,
     "deepseek": 128_000,
     "kimi": 256_000,
     "qwen3": 262_144,
@@ -169,7 +173,7 @@ def get_session_start(path):
 
 
 def parse_transcript(path):
-    """Parse transcript JSONL, reading only last ~200 lines for performance."""
+    """Parse transcript JSONL, reading only the tail for performance."""
     result = {
         "session_tokens": {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0},
         "last_turn_tokens": {"input": 0, "output": 0},
@@ -189,15 +193,16 @@ def parse_transcript(path):
         with open(path, "rb") as f:
             f.seek(0, 2)
             size = f.tell()
-            if size > 65536:
-                f.seek(-65536, 2)
-            else:
-                f.seek(0)
+            start = max(0, size - 2_000_000)
+            f.seek(start)
             raw = f.read().decode("utf-8", errors="replace")
             lines = raw.split("\n")
+            if start > 0:
+                lines = lines[1:]  # drop the partial first line
     except (OSError, IOError):
         return result
 
+    seen_usage_ids = set()
     last_usage = None
     for line in lines:
         line = line.strip()
@@ -215,22 +220,38 @@ def parse_transcript(path):
             continue
 
         msg = entry.get("message", {})
-        usage = msg.get("usage", {})
+        usage = msg.get("usage") or {}
 
-        # Token usage
-        if usage:
-            result["session_tokens"]["input"] += usage.get("input_tokens", 0)
-            result["session_tokens"]["output"] += usage.get("output_tokens", 0)
-            result["session_tokens"]["cache_write"] += usage.get(
-                "cache_creation_input_tokens", 0
+        # Token usage: one record per API response (duplicate transcript
+        # rows repeat the same message.id/usage), and skip synthetic errors
+        # or all-zero usage.
+        if usage and not entry.get("isApiErrorMessage"):
+            total_usage = (
+                usage.get("input_tokens", 0)
+                + usage.get("output_tokens", 0)
+                + usage.get("cache_creation_input_tokens", 0)
+                + usage.get("cache_read_input_tokens", 0)
             )
-            result["session_tokens"]["cache_read"] += usage.get(
-                "cache_read_input_tokens", 0
-            )
-            last_usage = usage
+            if total_usage > 0:
+                msg_id = msg.get("id")
+                if not msg_id or msg_id not in seen_usage_ids:
+                    if msg_id:
+                        seen_usage_ids.add(msg_id)
+                    result["session_tokens"]["input"] += usage.get("input_tokens", 0)
+                    result["session_tokens"]["output"] += usage.get("output_tokens", 0)
+                    result["session_tokens"]["cache_write"] += usage.get(
+                        "cache_creation_input_tokens", 0
+                    )
+                    result["session_tokens"]["cache_read"] += usage.get(
+                        "cache_read_input_tokens", 0
+                    )
+                    last_usage = usage
 
-        # Tool calls + Todos
+        # Tool calls + Todos (each duplicate row carries distinct content
+        # blocks, so count these on every row)
         for block in msg.get("content", []):
+            if not isinstance(block, dict):
+                continue
             if block.get("type") == "tool_use":
                 name = block.get("name", "?")
                 result["tools"][name]["count"] += 1
@@ -313,15 +334,14 @@ def count_configs(cwd):
 def estimate_cost(model_name, tokens):
     """Estimate cost based on model pricing table with per-model cache multipliers."""
     name_lower = model_name.lower()
-    tier = None
-    key = None
+    best_key = None
     for k in PRICING:
-        if k in name_lower:
-            tier = PRICING[k]
-            key = k
-            break
-    if not tier:
+        if k.lower() in name_lower and (best_key is None or len(k) > len(best_key)):
+            best_key = k
+    if not best_key:
         return None
+    tier = PRICING[best_key]
+    key = best_key
 
     cache = CACHE_MULTS.get(key, {"read": 0.10, "write": 1.25})
 
@@ -372,10 +392,11 @@ def get_context_size(model_name):
     return best_size
 
 
-def context_bar(pct, model_name, total_ctx=None, compact_limit=None):
+def context_bar(used_abs, model_name, total_ctx=None, compact_limit=None):
     if total_ctx is None:
         total_ctx = get_context_size(model_name)
-    used_ctx = int(total_ctx * pct / 100)
+    used_ctx = used_abs
+    pct = used_ctx / total_ctx * 100 if total_ctx else 0
 
     # Effective limit: min(compact_limit, total_ctx)
     eff_limit = compact_limit if compact_limit and compact_limit < total_ctx else None
@@ -430,13 +451,22 @@ def render(ctx):
     model = data.get("model", {}).get("display_name", "?")
     cwd = data.get("cwd", "")
 
-    # Context — prefer env-configured window, then stdin, then pricing.json
-    cw = data.get("context_window", {})
-    used_pct = (cw.get("used_percentage") or 0) if cw else 0
-    stdin_total = (cw.get("context_window_size") or None) if cw else None
+    # Context — context_window_size is the model's full window (1M for a model
+    # CC doesn't recognize), while used_percentage is relative to the
+    # auto-compact window (CLAUDE_CODE_AUTO_COMPACT_WINDOW). Multiplying the
+    # two inflated usage (1M * 100% at compaction); take absolute usage from
+    # current_usage and display against the effective auto-compact window.
+    cw = data.get("context_window", {}) or {}
+    stdin_total = cw.get("context_window_size") or None
+    cc_used_pct = cw.get("used_percentage") or 0
 
-    # Absolute tokens used (preserved when recomputing against a larger window)
-    used_abs = int(stdin_total * used_pct / 100) if stdin_total else 0
+    cur = cw.get("current_usage") or {}
+    if cur:
+        used_abs = sum(int(cur.get(k) or 0) for k in (
+            "input_tokens", "cache_creation_input_tokens",
+            "cache_read_input_tokens", "output_tokens"))
+    else:
+        used_abs = None
 
     # Publish CC's real window for the handoff hooks — they can't see this
     # stdin payload (only the statusline receives context_window), so cache
@@ -451,18 +481,21 @@ def render(ctx):
         except OSError:
             pass
 
-    # Env window (CLAUDE_CODE_AUTO_COMPACT_WINDOW) overrides stdin total,
-    # but is clamped to the model's real context size from pricing.json so
-    # a 1M env window doesn't inflate glm-4 (128K) / glm-5 (200K) / opus (200K).
     env_window, compact_limit = get_compact_config()
     model_ctx = get_context_size(model)
-    if env_window:
-        env_window = min(env_window, model_ctx) if model_ctx else env_window
-    if env_window and (not stdin_total or env_window > stdin_total):
-        total_ctx = env_window
-        used_pct = used_abs / total_ctx * 100 if total_ctx else 0
+    # CC compacts at the env window when it is below the model's window, so
+    # that is the denominator the user cares about (320k, not the 1M model
+    # max). With no stdin payload, trust the env window over stale pricing.
+    if stdin_total:
+        shrink = env_window if (env_window and compact_limit) else None
+        total_ctx = min(stdin_total, shrink) if shrink else stdin_total
     else:
-        total_ctx = stdin_total
+        total_ctx = env_window or model_ctx
+    if used_abs is None:
+        # No current_usage yet: used_percentage is against the auto-compact
+        # window (total_ctx), so the fallback stays consistent.
+        used_abs = int(total_ctx * cc_used_pct / 100) if total_ctx else 0
+    used_pct = used_abs / total_ctx * 100 if total_ctx else 0
 
     # Git
     branch, dirty = ctx.get("git", (None, False))
@@ -480,7 +513,7 @@ def render(ctx):
     if proj:
         line1 += f" {SEP} {proj}"
     line1 += git_str
-    line1 += f" {SEP} Context {context_bar(used_pct, model, total_ctx, compact_limit)}"
+    line1 += f" {SEP} Context {context_bar(used_abs, model, total_ctx, compact_limit)}"
     if duration:
         line1 += f" {SEP} ⏱️ {DIM}{duration}{NC}"
 

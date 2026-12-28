@@ -85,17 +85,17 @@ if tp and os.path.isfile(tp):
     )
     try:
         with open(tp, "rb") as f:
-            try:                  # seek ~200 lines back (statusline technique)
-                f.seek(0, 2)
-                size = f.tell()
-                f.seek(max(0, size - 200 * 400))
-                lines = f.read().decode("utf-8", "replace").splitlines()
-            except OSError:
-                lines = []
+            f.seek(0, 2)
+            size = f.tell()
+            start = max(0, size - 2_000_000)
+            f.seek(start)
+            lines = f.read().decode("utf-8", "replace").splitlines()
+            if start > 0 and lines:
+                lines = lines[1:]  # drop the partial first line
     except OSError:
         lines = []
     last_success = last_overflow = -1
-    for i, line in enumerate(lines[-200:]):
+    for i, line in enumerate(lines):
         if '"usage"' not in line and '"isApiErrorMessage"' not in line:
             continue
         try:

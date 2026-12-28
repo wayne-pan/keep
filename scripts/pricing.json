@@ -16,6 +16,7 @@
     "glm-5.2":   { "in": 0.5,  "out": 0.5, "provider": "zhipu", "context": 1000000, "cache_read_mult": 1.0, "cache_write_mult": 1.0 },
     "glm-5":     { "in": 0.5,  "out": 0.5, "provider": "zhipu", "context": 200000, "cache_read_mult": 1.0, "cache_write_mult": 1.0 },
     "glm-4":     { "in": 0.1,  "out": 0.1, "provider": "zhipu", "context": 128000, "cache_read_mult": 1.0, "cache_write_mult": 1.0 },
+    "deepseek-v4.1-flash": { "in": 0.27, "out": 1.10, "provider": "deepseek", "context": 1000000, "cache_read_mult": 1.0, "cache_write_mult": 1.0 },
     "deepseek":  { "in": 0.27, "out": 1.10, "provider": "deepseek", "context": 128000, "cache_read_mult": 1.0, "cache_write_mult": 1.0 },
     "kimi":      { "in": 0.6,  "out": 0.6, "provider": "moonshot", "context": 256000, "cache_read_mult": 1.0, "cache_write_mult": 1.0 },
     "qwen3":     { "in": 0.5,  "out": 2.0, "provider": "alibaba", "context": 262144, "cache_read_mult": 1.0, "cache_write_mult": 1.0 },
