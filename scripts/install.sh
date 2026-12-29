@@ -1065,7 +1065,7 @@ for subdir in storage search tools codeparse dream; do
 done
 
 # Python venv for mind — mcp requires Python >=3.10; macOS default python3 is often 3.9
-if ! [ -d "$MIND_DIR/venv" ] || ! "$MIND_DIR/venv/bin/python3" -c "import mcp" 2>/dev/null; then
+if ! [ -d "$MIND_DIR/venv" ] || ! "$MIND_DIR/venv/bin/python3" -c "from mcp.server.fastmcp import FastMCP" 2>/dev/null; then
   info "Setting up mind venv..."
   rm -rf "$MIND_DIR/venv"
   MIND_PY=""
@@ -1084,10 +1084,10 @@ if ! [ -d "$MIND_DIR/venv" ] || ! "$MIND_DIR/venv/bin/python3" -c "import mcp" 2
     warn "mind venv: no Python >=3.10 found (mcp requires it); install one or rerun after uv is on PATH"
   fi
   if [ -x "$MIND_DIR/venv/bin/pip" ]; then
-    "$MIND_DIR/venv/bin/pip" install --quiet mcp \
-      || warn "mind venv: pip install mcp failed — rerun with visible output: $MIND_DIR/venv/bin/pip install mcp"
+    "$MIND_DIR/venv/bin/pip" install --quiet "mcp>=1.0.0,<2" \
+      || warn "mind venv: pip install mcp failed — rerun with visible output: $MIND_DIR/venv/bin/pip install 'mcp>=1.0.0,<2'"
   fi
-  "$MIND_DIR/venv/bin/python3" -c "import mcp" 2>/dev/null \
+  "$MIND_DIR/venv/bin/python3" -c "from mcp.server.fastmcp import FastMCP" 2>/dev/null \
     && ok "mind MCP server ($MIND_DIR)" \
     || warn "mind MCP server: venv unusable (mcp not importable)"
 else
