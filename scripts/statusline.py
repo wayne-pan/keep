@@ -115,11 +115,11 @@ def load_pricing():
 COMPACT_TOKEN_LIMIT_DEFAULT = 300_000
 
 
-def real_window():
+def real_window(fallback=None):
     """Same denominator chain as hooks/handoff-*.sh: KEEP_MODEL_WINDOW
     env > ~/.claude/.cc-window cache (written each render from CC's own
-    context_window_size) > measured fallback. Keeps the statusline cap
-    and the handoff trigger in lockstep on every machine."""
+    context_window_size) > model-prefix fallback > measured default. Keeps
+    the statusline cap and the handoff trigger in lockstep."""
     s = os.environ.get("KEEP_MODEL_WINDOW")
     if s and s.isdigit():
         return int(s)
@@ -131,23 +131,25 @@ def real_window():
                 return v
     except (OSError, ValueError):
         pass
-    return COMPACT_TOKEN_LIMIT_DEFAULT  # measured: glm-5.3 on CC 2.1.293
+    return fallback or COMPACT_TOKEN_LIMIT_DEFAULT
 
 
-def get_compact_config():
-    """Returns (env_window, trigger). trigger = min(256k floor, 80% of the
-    real window) — the exact condition handoff-*.sh enforces, so the cap
-    bar visualizes distance-to-handoff, not an arbitrary default.
+def get_compact_config(fallback_window=None):
+    """Returns (env_window, trigger). trigger = 80% of the model-native
+    window (or the explicit CLAUDE_CODE_AUTO_COMPACT_WINDOW shrink) — the
+    exact condition handoff-*.sh enforces, so the cap bar visualizes
+    distance-to-handoff with no fixed early cap. fallback_window is the
+    model-prefix context size used when no CC window cache exists.
     env_window is the CC-shrink override (None when unset); trigger is
     None when auto-compact is disabled."""
     window_s = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
     window = int(window_s) if window_s and window_s.isdigit() else None
     if os.environ.get("DISABLE_AUTO_COMPACT"):
         return window, None  # auto-compact disabled; hide cap display
-    real = real_window()
+    real = real_window(fallback_window)
     if window and window < real:
         real = window          # shrink-only knob, as ever
-    return window, min(256_000, real * 80 // 100)
+    return window, real * 80 // 100
 
 
 def get_session_start(path):
@@ -331,13 +333,33 @@ def count_configs(cwd):
     return " | ".join(parts)
 
 
+def match_model_key(model_name, keys):
+    """Resolve a model id to a table key by model-family prefix.
+
+    Provider prefixes are stripped first (e.g. "deepseek/deepseek-v4.1-flash-1214-free"
+    -> "deepseek-v4.1-flash-1214-free"), then the longest key that prefixes the
+    remaining model id wins. Falls back to the longest substring match so names
+    like "claude-sonnet-4-6" still resolve to "sonnet".
+    """
+    name = model_name.lower().strip()
+    if "/" in name:
+        name = name.rsplit("/", 1)[-1]
+    best_key = None
+    for k in keys:
+        kl = k.lower()
+        if name.startswith(kl) and (best_key is None or len(k) > len(best_key)):
+            best_key = k
+    if best_key is None:
+        for k in keys:
+            kl = k.lower()
+            if kl in name and (best_key is None or len(k) > len(best_key)):
+                best_key = k
+    return best_key
+
+
 def estimate_cost(model_name, tokens):
     """Estimate cost based on model pricing table with per-model cache multipliers."""
-    name_lower = model_name.lower()
-    best_key = None
-    for k in PRICING:
-        if k.lower() in name_lower and (best_key is None or len(k) > len(best_key)):
-            best_key = k
+    best_key = match_model_key(model_name, PRICING)
     if not best_key:
         return None
     tier = PRICING[best_key]
@@ -382,14 +404,11 @@ def fmt_duration(start_iso):
 
 
 def get_context_size(model_name):
-    """Get context window size from loaded CONTEXT_SIZES. Longest key match wins
-    so glm-5.2 is not shadowed by glm-5. Match is case-insensitive."""
-    name_lower = model_name.lower()
-    best_key, best_size = None, 200_000
-    for key, size in CONTEXT_SIZES.items():
-        if key.lower() in name_lower and (best_key is None or len(key) > len(best_key)):
-            best_key, best_size = key, size
-    return best_size
+    """Get context window size from loaded CONTEXT_SIZES using model-family
+    prefix matching (provider prefix stripped; longest key wins so
+    deepseek-v4.1-flash is not shadowed by deepseek, nor glm-5.2 by glm-5)."""
+    key = match_model_key(model_name, CONTEXT_SIZES)
+    return CONTEXT_SIZES[key] if key else 200_000
 
 
 def context_bar(used_abs, model_name, total_ctx=None, compact_limit=None):
@@ -482,8 +501,8 @@ def render(ctx):
         except OSError:
             pass
 
-    env_window, compact_limit = get_compact_config()
     model_ctx = get_context_size(model)
+    env_window, compact_limit = get_compact_config(model_ctx)
     # An explicit CLAUDE_CODE_AUTO_COMPACT_WINDOW shrinks the model window
     # (CC compacts there); otherwise show the model's own window. With no
     # stdin payload, trust the env window over stale pricing.

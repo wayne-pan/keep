@@ -8,11 +8,12 @@
 # scripts/statusline.py — raw usage sum, no model-window clamp; docs warn the
 # transcript may lag the in-memory conversation — fine for an early warning).
 # Threshold mirrors statusline's get_compact_config():
-#   limit = CLAUDE_CODE_AUTO_COMPACT_WINDOW (the only knob the CC binary
-#   actually reads — CLAUDE_AUTOCOMPACT_PCT_OVERRIDE was never honored;
-#   optional shrink-only, unset = model-native window)
-# so the statusline cap bar and this warning always agree. DISABLE_AUTO_COMPACT
-# disables this warning too. Enforcement lives in handoff-enforce.sh.
+#   limit = model-native window (optionally shrunk by
+#   CLAUDE_CODE_AUTO_COMPACT_WINDOW — the only knob the CC binary actually
+#   reads; CLAUDE_AUTOCOMPACT_PCT_OVERRIDE was never honored)
+#   trigger = 80% of that limit — no fixed early cap, so long-window models
+#   keep their full context until 80%. DISABLE_AUTO_COMPACT disables this
+#   warning too. Enforcement lives in handoff-enforce.sh.
 #
 # Re-nags every prompt while over threshold until a handoff doc fresher than
 # DOC_FRESH_MIN exists (< GATE_FRESH_MIN, so a doc written on warning always
@@ -34,11 +35,13 @@ TP=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' || exit 0)
 # Never $TMPDIR: it drifts between Bash-tool shell and hook env on macOS.
 TMP="${KEEP_HANDOFF_DIR:-${HOME:-/tmp}/.claude/handoffs}"
 
-python3 - "$TP" "$TMP" "$WARN_PCT" "$DOC_FRESH_MIN" << 'PYEOF'
+PRICING_JSON="${KEEP_PRICING_JSON:-$HOME/.local/share/keep/scripts/pricing.json}"
+[ -f "$PRICING_JSON" ] || PRICING_JSON="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../scripts/pricing.json"
+python3 - "$TP" "$TMP" "$WARN_PCT" "$DOC_FRESH_MIN" "$PRICING_JSON" << 'PYEOF'
 import sys, os, json, time, pathlib
 
-tp, tmp, warn_pct, doc_fresh_min = (
-    sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+tp, tmp, warn_pct, doc_fresh_min, pricing_json = (
+    sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 )
 
 def out(s):
@@ -60,11 +63,34 @@ def out(s):
 # shrink-only knob below whatever the real window is.
 MEASURED_WINDOW = 300_000  # conservative fallback; cache carries the live value
 
-# Absolute trigger floor — a big window (1M) must not postpone the first
-# handoff to 80% of it; snapshot by 256k regardless of the window size.
-FIXED_TRIGGER = 256_000
+def context_for_model(model_id):
+    """Model-family prefix match against pricing.json context sizes.
+    Provider prefix stripped; longest prefix key wins (fallback substring)."""
+    if not model_id or not os.path.isfile(pricing_json):
+        return None
+    try:
+        with open(pricing_json) as f:
+            models = json.load(f).get("models") or {}
+    except (OSError, json.JSONDecodeError):
+        return None
+    contexts = {
+        k.lower(): v.get("context")
+        for k, v in models.items()
+        if isinstance(v, dict) and isinstance(v.get("context"), int)
+    }
+    name = str(model_id).lower().strip().rsplit("/", 1)[-1]
+    for prefix in (True, False):
+        best = None
+        for k in contexts:
+            hit = name.startswith(k) if prefix else k in name
+            if hit and (best is None or len(k) > len(best)):
+                best = k
+        if best:
+            return contexts[best]
+    return None
 
-def real_window():
+
+def real_window(model_id=None):
     s = os.environ.get("KEEP_MODEL_WINDOW")
     if s and s.isdigit():
         return int(s)
@@ -76,12 +102,15 @@ def real_window():
                 return v
     except (OSError, ValueError):
         pass
+    mw = context_for_model(model_id)
+    if mw:
+        return mw
     return MEASURED_WINDOW
 
-def compact_limit():
+def compact_limit(model_id=None):
     if os.environ.get("DISABLE_AUTO_COMPACT"):
         return None               # auto-compact off -> nothing to warn about
-    limit = real_window()
+    limit = real_window(model_id)
     window_s = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
     window = int(window_s) if window_s and window_s.isdigit() else None
     if window and window < limit:
@@ -90,6 +119,7 @@ def compact_limit():
 
 # Context estimate: last REAL assistant usage in the transcript tail
 def context_tokens():
+    """Return (last assistant context tokens, last seen model id)."""
     try:
         with open(tp, "rb") as f:
             try:                  # seek ~2MB back, not 200*400B: post-compact
@@ -102,9 +132,10 @@ def context_tokens():
                 f.seek(max(0, size - 2_000_000))
                 lines = f.read().decode("utf-8", "replace").splitlines()
             except OSError:
-                return None
+                return None, None
     except OSError:
-        return None
+        return None, None
+    last_model = None
     for line in reversed(lines):
         if '"usage"' not in line:
             continue
@@ -114,7 +145,10 @@ def context_tokens():
             continue
         if obj.get("isApiErrorMessage"):
             continue              # synthetic error rows carry usage (all-zero)
-        u = (obj.get("message") or {}).get("usage") or {}
+        msg = obj.get("message") or {}
+        if last_model is None and msg.get("model"):
+            last_model = msg.get("model")
+        u = msg.get("usage") or {}
         if not u:
             continue
         total = (u.get("input_tokens", 0)
@@ -123,14 +157,22 @@ def context_tokens():
                  + u.get("output_tokens", 0))
         if total <= 0:
             continue              # zero-usage synthetic ("No response requested.")
-        return total
-    return None
+        return total, last_model
+    return None, last_model
 
-limit = compact_limit()
+if os.environ.get("DISABLE_AUTO_COMPACT"):
+    sys.exit(0)
+used, model_id = context_tokens()
+if not model_id:
+    try:
+        with open(pathlib.Path.home() / ".claude" / "settings.json") as f:
+            model_id = (json.load(f).get("env") or {}).get("ANTHROPIC_MODEL")
+    except (OSError, json.JSONDecodeError):
+        model_id = None
+limit = compact_limit(model_id)
 if limit is None:
     sys.exit(0)
-used = context_tokens()
-threshold = min(FIXED_TRIGGER, limit * warn_pct // 100)
+threshold = limit * warn_pct // 100
 if used is None or used < threshold:
     sys.exit(0)
 

@@ -35,7 +35,7 @@ payload() { # used_percentage input_tokens cache_read [current_usage]
 
 test_uses_model_window_and_absolute_usage() {
   local out; out=$(render "$(payload 21 103918 103808)")
-  printf '%s' "$out" | grep -q '207.7k/1.0M cap:256.0k (21%)' \
+  printf '%s' "$out" | grep -q '207.7k/1.0M cap:800.0k (21%)' \
     && ! printf '%s' "$out" | grep -q '320\.0k'
 }
 
@@ -43,13 +43,13 @@ test_not_1m_at_compaction() {
   # Synthetic used_percentage=100 with absolute usage 900k: display must follow
   # current_usage, not 1M * 100% = "1.0M/1.0M".
   local out; out=$(render "$(payload 100 450000 450000)")
-  printf '%s' "$out" | grep -q '900.0k/1.0M cap:256.0k (90%)' \
+  printf '%s' "$out" | grep -q '900.0k/1.0M cap:800.0k (90%)' \
     && ! printf '%s' "$out" | grep -q '1\.0M/1\.0M'
 }
 
 test_fallback_without_current_usage() {
   local out; out=$(render "$(payload 21 0 0 no)")
-  printf '%s' "$out" | grep -q '210.0k/1.0M cap:256.0k (21%)'
+  printf '%s' "$out" | grep -q '210.0k/1.0M cap:800.0k (21%)'
 }
 
 test_caches_model_window_for_hooks() {
@@ -63,10 +63,32 @@ test_caches_model_window_for_hooks() {
   [ "$v" = "1000000" ]
 }
 
+test_prefix_match_provider_model() {
+  local out; out=$(python3 - "$SL" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("statusline", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+assert m.get_context_size("deepseek/deepseek-v4.1-flash-1214-free") == 1000000
+assert m.match_model_key("deepseek/deepseek-v4.1-flash-1214-free", m.PRICING) == "deepseek-v4.1-flash"
+assert m.get_context_size("claude-sonnet-4-6") == 200000
+print("ok")
+PYEOF
+)
+  [ "$out" = "ok" ]
+}
+
+test_provider_prefixed_model_fallback() {
+  local out; out=$(render '{"cwd":"/tmp","transcript_path":"","model":{"display_name":"deepseek/deepseek-v4.1-flash-1214-free"}}')
+  printf '%s' "$out" | grep -q '1.0M cap:800.0k'
+}
+
 run "absolute usage over 1M model window"            test_uses_model_window_and_absolute_usage
 run "not 1.0M/1.0M at compaction"                    test_not_1m_at_compaction
 run "fallback without current_usage"                 test_fallback_without_current_usage
 run "still caches model window for hooks"            test_caches_model_window_for_hooks
+run "prefix match provider-prefixed model id"        test_prefix_match_provider_model
+run "provider-prefixed model fallback window"        test_provider_prefixed_model_fallback
 
 echo
 echo "passed=$PASS failed=$FAIL"

@@ -51,10 +51,15 @@ if [ -n "$TRANSCRIPT" ] && [ -f "$TRANSCRIPT" ]; then
   [ -n "$MODEL" ] || MODEL="null"
 fi
 
-# --- Cost estimate via pricing.json (substring: model id ↔ pricing key) ---
+# --- Cost estimate via pricing.json (prefix: model family ↔ pricing key) ---
 COST="null"
 if [ -n "$PRICING_FILE" ] && [ -f "$PRICING_FILE" ] && [ "$MODEL" != "null" ]; then
-  KEY=$(jq -r --arg m "$MODEL" '[.models | to_entries[] | .key as $k | select($m | test($k)) | $k] | sort_by(length) | reverse | .[0] // empty' "$PRICING_FILE" 2>/dev/null)
+  KEY=$(jq -r --arg m "$MODEL" '
+    ($m | ascii_downcase | split("/") | last) as $base |
+    [.models | keys[] as $k | select($base | startswith($k | ascii_downcase)) | $k] as $pref |
+    (if ($pref | length) > 0 then $pref
+     else [.models | keys[] as $k | select($base | contains($k | ascii_downcase)) | $k] end)
+    | sort_by(length) | reverse | .[0] // empty' "$PRICING_FILE" 2>/dev/null)
   if [ -n "$KEY" ] && [ "$KEY" != "null" ]; then
     COST=$(jq -n \
       --argjson i "$T_IN" --argjson o "$T_OUT" --argjson cw "$T_CW" --argjson cr "$T_CR" \
