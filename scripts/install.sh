@@ -7,6 +7,8 @@
 # Usage:
 #   ./scripts/install.sh              # Full stack install
 #   ./scripts/install.sh --mx         # mx only (model switcher)
+#   ./scripts/install.sh --codex      # Codex CLI + harness only (no Claude Code)
+#   ./scripts/install.sh --opencode   # OpenCode CLI + harness only (no Claude Code)
 #   ./scripts/install.sh --help       # Show help
 #
 # Optional env vars:
@@ -31,6 +33,7 @@ CLAUDE_DIR="$HOME/.claude"
 
 # ── Mode ──
 MX_ONLY=false
+AGENT_ONLY=""           # "codex" or "opencode": install that agent only (no Claude Code)
 ADAPTER=""
 DEPLOY_MODE="symlink"   # "symlink" (default) or "copy" (with --copy)
 
@@ -253,6 +256,8 @@ Usage: install.sh [OPTIONS]
 
 Options:
   --mx             Install mx only (model switcher)
+  --codex          Install Codex CLI + harness only (no Claude Code)
+  --opencode       Install OpenCode CLI + harness only (no Claude Code)
   --copy           Copy files instead of symlinks (default: symlink to project source)
   --adapter NAME   Configure mind+codedb MCP for a specific AI tool
   --list-adapters  List available adapters
@@ -264,6 +269,8 @@ Without options, installs the complete keep stack:
 Adapters:
   Configure mind+codedb MCP for other AI tools:
   claude-code, cursor, windsurf, opencode, codex, openclaw
+  (codex and opencode install their CLI + full harness standalone,
+   without requiring Claude Code)
 USAGE_EOF
   exit 0
 }
@@ -271,6 +278,8 @@ USAGE_EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mx)             MX_ONLY=true; shift ;;
+    --codex)          AGENT_ONLY="codex"; shift ;;
+    --opencode)       AGENT_ONLY="opencode"; shift ;;
     --copy)           DEPLOY_MODE="copy"; shift ;;
     --adapter)        shift; ADAPTER="${1:-}"; shift ;;
     --list-adapters)  list_adapters ;;
@@ -278,6 +287,10 @@ while [[ $# -gt 0 ]]; do
     *)                die "Unknown option: $1. Use --help for usage." ;;
   esac
 done
+
+if [ "$MX_ONLY" = true ] && [ -n "$AGENT_ONLY" ]; then
+  die "Choose one of --mx, --codex, or --opencode."
+fi
 
 # ── Early LOCAL_BIN/PATH setup (needed for --adapter mode, which exits before Phase 1) ──
 mkdir -p "$LOCAL_BIN"
@@ -290,13 +303,13 @@ if [ -n "$ADAPTER" ]; then
   if [ ! -f "$ADAPTER_FILE" ]; then
     die "Adapter not found: $ADAPTER. Run with --list-adapters to see available adapters."
   fi
-  # Codex/OpenCode need full harness deployment — defer after function definitions
+  # Codex/OpenCode install their CLI + harness standalone — no Claude Code needed
   if [ "$ADAPTER" = "codex" ]; then
-    CODEX_ADAPTER=true
+    AGENT_ONLY="codex"
   elif [ "$ADAPTER" = "opencode" ]; then
-    OPENCODE_ADAPTER=true
+    AGENT_ONLY="opencode"
   fi
-  if [ "$ADAPTER" != "codex" ] && [ "$ADAPTER" != "opencode" ]; then
+  if [ -z "$AGENT_ONLY" ]; then
     MIND_SERVER="$HOME/.mind/mem/server.py"
     MIND_VENV="$HOME/.mind/venv"
     if [ ! -f "$MIND_SERVER" ]; then
@@ -391,13 +404,15 @@ else:
 PYEOF
   ok "$ADAPTER adapter configured"
   info "Restart $ADAPTER to use mind+codedb."
+  exit 0
   fi  # end generic adapter block
-  [ "${CODEX_ADAPTER:-}" != "true" ] && [ "${OPENCODE_ADAPTER:-}" != "true" ] && exit 0
 fi
 
 echo ""
 if [ "$MX_ONLY" = true ]; then
   printf "${CYAN}  mx — Standalone Installer${NC}\n"
+elif [ -n "$AGENT_ONLY" ]; then
+  printf "${CYAN}  keep — %s-only Installer (no Claude Code)${NC}\n" "$AGENT_ONLY"
 else
   printf "${CYAN}  keep — Installer${NC}\n"
 fi
@@ -460,9 +475,9 @@ mx() {
 }
 ENVEOF
 
-  [ "$MX_ONLY" = false ] && echo "alias xx='claude --dangerously-skip-permissions'" >> "$ENV_FILE"
-  [ "$MX_ONLY" = false ] && echo "alias glm='mx glm; claude'" >> "$ENV_FILE"
-  [ "$MX_ONLY" = false ] && echo "alias glx='mx glm; claude --dangerously-skip-permissions'" >> "$ENV_FILE"
+  if [ "$MX_ONLY" = false ] && [ -z "$AGENT_ONLY" ]; then
+    echo "alias xx='claude --dangerously-skip-permissions'" >> "$ENV_FILE"
+  fi
 
   ok "$ENV_FILE"
 
@@ -627,7 +642,9 @@ install_claude_code_cli() {
   npm_install_global "$claude_pkg"
   ok "Claude Code CLI"
 }
-install_claude_code_cli
+if [ -z "$AGENT_ONLY" ]; then
+  install_claude_code_cli
+fi
 
 # ── mx (Model Switch) ──
 install_mx
@@ -743,6 +760,7 @@ fi
 # ================================================================
 phase "Phase 3/4: Stack Configuration"
 
+if [ -z "$AGENT_ONLY" ]; then
 mkdir -p "$CLAUDE_DIR"/{rules,skills/sprint,skills/review,hooks}
 
 # ── CLAUDE.md ──
@@ -782,6 +800,7 @@ for hook in "$PROJECT_DIR"/hooks/*.sh; do
   deployed_hooks=$((deployed_hooks + 1))
 done
 ok "Hooks deployed: $deployed_hooks scripts"
+fi
 
 # ── Codex CLI Harness ──
 deploy_codex_harness() {
@@ -1040,19 +1059,6 @@ PYEOF
   ok "OpenCode harness deployed to $OPENCODE_DIR"
 }
 
-# ── Handle --adapter codex/opencode (needs functions defined above) ──
-if [ "${CODEX_ADAPTER:-}" = "true" ]; then
-  install_codex_cli  # latest (no version pin); set up via npm when missing
-  install_opencode_cli  # also install opencode if available
-  deploy_codex_harness
-  exit 0
-fi
-if [ "${OPENCODE_ADAPTER:-}" = "true" ]; then
-  install_opencode_cli
-  deploy_opencode_harness
-  exit 0
-fi
-
 # ── Mind MCP server (self-contained at ~/.mind) ──
 MIND_DIR="$HOME/.mind"
 info "Deploying mind MCP server..."
@@ -1092,6 +1098,53 @@ if ! [ -d "$MIND_DIR/venv" ] || ! "$MIND_DIR/venv/bin/python3" -c "from mcp.serv
     || warn "mind MCP server: venv unusable (mcp not importable)"
 else
   ok "mind MCP server ($MIND_DIR)"
+fi
+
+# ── Agent-only modes (--codex / --opencode): selected agent only, no Claude Code ──
+if [ -n "$AGENT_ONLY" ]; then
+  phase "Installing $AGENT_ONLY harness"
+  case "$AGENT_ONLY" in
+    codex)
+      install_codex_cli
+      deploy_codex_harness
+      ;;
+    opencode)
+      install_opencode_cli
+      deploy_opencode_harness
+      ;;
+  esac
+
+  # Utility scripts on PATH — skills call them bare (e.g. `sprint-plan init`)
+  for script in kv-store.sh recursion-guard.sh token-chunk.sh hash-snapshot.sh nonce-wrap.sh sprint-checkpoint.sh sprint-plan.sh classify-observation.sh; do
+    if [ -f "$PROJECT_DIR/scripts/$script" ]; then
+      deploy_file "$PROJECT_DIR/scripts/$script" "$LOCAL_BIN/${script%.sh}" --chmod +x
+      ok "script: $script (→ $LOCAL_BIN/${script%.sh})"
+    fi
+  done
+
+  if [ "${SKIP_SMOKE_TEST:-}" != "1" ]; then
+    echo ""
+    info "=== Smoke Test ==="
+    [ -f "$LOCAL_BIN/mx.sh" ] && ok "mx available" || warn "mx not found"
+    [ -f "$LOCAL_BIN/codedb" ] && ok "codedb available" || warn "codedb not found"
+    if [ "$AGENT_ONLY" = "codex" ]; then
+      command -v codex &>/dev/null && ok "codex CLI" || warn "codex CLI not found"
+      [ -f "$HOME/.codex/config.toml" ] && ok "codex config.toml" || warn "codex config.toml not found"
+      [ -f "$HOME/.codex/AGENTS.md" ] && ok "codex AGENTS.md" || warn "codex AGENTS.md not found"
+      [ -f "$HOME/.codex/hooks.json" ] && ok "codex hooks.json" || warn "codex hooks.json not found"
+    else
+      command -v opencode &>/dev/null && ok "opencode CLI" || warn "opencode CLI not found"
+      [ -f "$HOME/.config/opencode/opencode.json" ] && ok "opencode config" || warn "opencode config not found"
+    fi
+  fi
+
+  echo ""
+  printf "${GREEN}  keep — %s ready!${NC}\n" "$AGENT_ONLY"
+  info "Run 'source ~/.bashrc' or open a new terminal."
+  info "Configure API provider before first use:"
+  info "  mx set <provider> <api-key>"
+  info "  mx $AGENT_ONLY <model>    # e.g. mx $AGENT_ONLY glm"
+  exit 0
 fi
 
 # ================================================================

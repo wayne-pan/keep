@@ -180,11 +180,15 @@ keep works with any MCP-compatible tool:
 # Auto-detect and configure during install
 bash scripts/install.sh
 
+# Install only Codex or OpenCode (no Claude Code needed)
+bash scripts/install.sh --codex
+bash scripts/install.sh --opencode
+
 # Or configure a specific adapter
 bash scripts/install.sh --adapter cursor
 bash scripts/install.sh --adapter windsurf
-bash scripts/install.sh --adapter opencode
-bash scripts/install.sh --adapter codex
+bash scripts/install.sh --adapter opencode   # standalone, same as --opencode
+bash scripts/install.sh --adapter codex      # standalone, same as --codex
 bash scripts/install.sh --list-adapters  # see all supported
 ```
 

@@ -550,8 +550,13 @@ bash scripts/install.sh
 # mx-only installation (model switcher)
 bash scripts/install.sh --mx
 
+# Install only Codex or OpenCode (no Claude Code needed)
+bash scripts/install.sh --codex
+bash scripts/install.sh --opencode
+
 # Adapter-only configuration
-bash scripts/install.sh --adapter codex
+bash scripts/install.sh --adapter codex      # standalone, same as --codex
+bash scripts/install.sh --adapter opencode   # standalone, same as --opencode
 bash scripts/install.sh --adapter cursor
 bash scripts/install.sh --list-adapters  # see all supported
 
